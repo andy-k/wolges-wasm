@@ -2551,6 +2551,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let packed = inferred.map(|leaves| simmer::KeptLeaves {
         seat: opponent as u8,
         leaves,
+        racks: None,
     });
     simmer
         .prepare(
@@ -5063,6 +5064,7 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             Some(OpponentLeaves::Inferred(leaves)) => packed.push(simmer::KeptLeaves {
                 seat: opponent as u8,
                 leaves,
+                racks: None,
             }),
             None => {}
         }
