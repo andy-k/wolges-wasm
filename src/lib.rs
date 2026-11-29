@@ -1233,12 +1233,43 @@ fn infer_tiles<'a>(
         .collect()
 }
 
-// the inferences made, by handle, each its leaves (shared with the sims given
-// them); a handle is never used twice
+// an inference's leaves and, after an exchange, the racks its mover may hold
+// now (the draw came before the tiles thrown back went in), each shared with
+// the sims given them
+#[derive(Clone)]
+struct Inferred {
+    leaves: std::sync::Arc<infer::PackedLeaves>,
+    racks: Option<std::sync::Arc<infer::ExchangeRacks>>,
+}
+
+// infer_tiles after an exchange: held, the chance the racks its mover may hold
+// now (each whole, nothing dealt from the tiles unseen) hold one or more; prior
+// as infer_tiles's
+fn exchange_tiles(unseen: &[u8], rack: usize, racks: &infer::ExchangeRacks) -> Vec<InferTile> {
+    let mut tiles = infer_tiles(unseen, rack, std::iter::empty());
+    let mut held = vec![0.0; unseen.len()];
+    let mut total = 0.0;
+    racks.each_rack(|_, counts, weight| {
+        total += weight;
+        for (held, &count) in held.iter_mut().zip(counts) {
+            if count > 0 {
+                *held += weight;
+            }
+        }
+    });
+    if total > 0.0 {
+        for (tile, held) in tiles.iter_mut().zip(held) {
+            tile.held = held / total;
+        }
+    }
+    tiles
+}
+
+// the inferences made, by handle; a handle is never used twice
 #[derive(Default)]
 struct Inferences {
     made: u32,
-    live: fash::MyHashMap<u32, std::sync::Arc<infer::PackedLeaves>>,
+    live: fash::MyHashMap<u32, Inferred>,
 }
 
 static INFERENCES: std::sync::LazyLock<std::sync::Mutex<Inferences>> =
@@ -1381,7 +1412,11 @@ fn do_infer(req_str: &str) -> Result<String, String> {
                 .tables
         }
     };
-    let mut leaves = infer::kept_leaves_packed_lean(
+    // after an exchange, what it carries too: the racks its mover may hold now
+    let exchange = matches!(play, movegen::Play::Exchange { .. });
+    let mut leaves = infer::PackedLeaves::new();
+    let mut carried = infer::Carried::default();
+    infer::kept_leaves_carried_into_lean(
         tables,
         &mut move_generator,
         &movegen::BoardSnapshot::new(
@@ -1391,14 +1426,17 @@ fn do_infer(req_str: &str) -> Result<String, String> {
             &klv.klv,
         ),
         &req.rack,
-        &play,
+        (&play, infer::Held::Any),
         infer::InferOptions {
             fuzz: req.fuzz,
             threads: 1,
             weigh_passes: req.weigh_passes,
         },
+        (&mut leaves, exchange.then_some(&mut carried)),
     )
     .map_err(wolges_err)?;
+    let racks = infer::ExchangeRacks::of(tables, &carried).map(std::sync::Arc::new);
+    drop(carried);
     drop(cached);
     let placed = match &play {
         movegen::Play::Place { word, .. } if challenged_off => (word.iter())
@@ -1435,15 +1473,24 @@ fn do_infer(req_str: &str) -> Result<String, String> {
     }
     let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
     let rack = (game_config.rack_size() as usize).min(num_unseen);
-    let tiles = infer_tiles(
-        &unseen,
-        rack,
-        (0..count).map(|i| (leaves.leave(i), leaves.weight(i))),
-    );
+    let tiles = match &racks {
+        Some(racks) => exchange_tiles(&unseen, rack, racks),
+        None => infer_tiles(
+            &unseen,
+            rack,
+            (0..count).map(|i| (leaves.leave(i), leaves.weight(i))),
+        ),
+    };
     let mut inferences = INFERENCES.lock().map_err(err_to_str)?;
     let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
     inferences.made = handle;
-    inferences.live.insert(handle, std::sync::Arc::new(leaves));
+    inferences.live.insert(
+        handle,
+        Inferred {
+            leaves: std::sync::Arc::new(leaves),
+            racks,
+        },
+    );
     drop(inferences);
     serde_json::to_string(&InferAnswer {
         handle,
@@ -1470,14 +1517,19 @@ fn do_infer_free(handle: u32) -> Result<(), String> {
 // an inference as bytes, for infer_import in another instance: the count of
 // leaves and of their tiles in all (each a u32, little-endian), each leave's
 // length (a byte each), every leave's tiles one after another, and each
-// leave's weight (an f64 each, little-endian), all in the order held
+// leave's weight (an f64 each, little-endian), all in the order held; then,
+// after an exchange, the racks its mover may hold now: the byte 1, the rack's
+// size and the count of letters (a byte each), each letter's count unseen (a
+// byte each), the count of racks (a u32, little-endian), and each rack's
+// weight (an f64 each, little-endian), every rack of the rack's size in rank
+// order
 #[wasm_bindgen]
 pub fn infer_export(handle: u32) -> Result<Vec<u8>, JsValue> {
     Ok(do_infer_export(handle)?)
 }
 
 fn do_infer_export(handle: u32) -> Result<Vec<u8>, String> {
-    let leaves = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
+    let Inferred { leaves, racks } = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
         .cloned()
         .ok_or_else(|| no_inference(handle))?;
     let count = leaves.len();
@@ -1487,8 +1539,18 @@ fn do_infer_export(handle: u32) -> Result<Vec<u8>, String> {
         u32::try_from(count).map_err(|_| too_many())?,
         u32::try_from(tiles).map_err(|_| too_many())?,
     ];
+    let racks_len = match &racks {
+        Some(racks) => (racks.weights().len().checked_mul(8))
+            .and_then(|len| len.checked_add(7 + racks.pool().len()))
+            .ok_or_else(too_many)?,
+        None => 0,
+    };
     let len = (count.checked_mul(9))
-        .and_then(|len| len.checked_add(tiles)?.checked_add(8))
+        .and_then(|len| {
+            len.checked_add(tiles)?
+                .checked_add(8)?
+                .checked_add(racks_len)
+        })
         .ok_or_else(too_many)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| OUT_OF_MEMORY)?;
@@ -1505,11 +1567,22 @@ fn do_infer_export(handle: u32) -> Result<Vec<u8>, String> {
     for i in 0..count {
         bytes.extend_from_slice(&leaves.weight(i).to_le_bytes());
     }
+    if let Some(racks) = racks {
+        let small = |n: usize| u8::try_from(n).map_err(|_| too_many());
+        bytes.extend_from_slice(&[1, small(racks.rack_size())?, small(racks.pool().len())?]);
+        bytes.extend_from_slice(racks.pool());
+        let n = u32::try_from(racks.weights().len()).map_err(|_| too_many())?;
+        bytes.extend_from_slice(&n.to_le_bytes());
+        for &weight in racks.weights() {
+            bytes.extend_from_slice(&weight.to_le_bytes());
+        }
+    }
     Ok(bytes)
 }
 
 // infer_export's bytes as a new inference here, its handle as infer's, freed
-// by infer_free; bytes that do not add up are refused
+// by infer_free, an exchange's racks with it where the bytes hold them; bytes
+// that do not add up are refused
 #[wasm_bindgen]
 pub fn infer_import(bytes: &[u8]) -> Result<u32, JsValue> {
     Ok(do_infer_import(bytes)?)
@@ -1522,12 +1595,40 @@ fn do_infer_import(bytes: &[u8]) -> Result<u32, String> {
     let count = u32::from_le_bytes(count.try_into().map_err(|_| wrong())?) as usize;
     let tiles = u32::from_le_bytes(tiles.try_into().map_err(|_| wrong())?) as usize;
     let (lens, rest) = rest.split_at_checked(count).ok_or_else(wrong)?;
-    let (all, weights) = rest.split_at_checked(tiles).ok_or_else(wrong)?;
-    if Some(weights.len()) != count.checked_mul(8)
-        || lens.iter().map(|&len| len as usize).sum::<usize>() != tiles
-    {
+    let (all, rest) = rest.split_at_checked(tiles).ok_or_else(wrong)?;
+    let (weights, more) = rest
+        .split_at_checked(count.checked_mul(8).ok_or_else(wrong)?)
+        .ok_or_else(wrong)?;
+    if lens.iter().map(|&len| len as usize).sum::<usize>() != tiles {
         return Err(wrong());
     }
+    // after the leaves, an exchange's racks, where the bytes go on
+    let racks = match more {
+        [] => None,
+        [1, rack_size, num_letters, more @ ..] => {
+            let (pool, more) = more
+                .split_at_checked(*num_letters as usize)
+                .ok_or_else(wrong)?;
+            let (n, more) = more.split_at_checked(4).ok_or_else(wrong)?;
+            let n = u32::from_le_bytes(n.try_into().map_err(|_| wrong())?) as usize;
+            if Some(more.len()) != n.checked_mul(8) {
+                return Err(wrong());
+            }
+            let mut weights = Vec::new();
+            weights.try_reserve_exact(n).map_err(|_| OUT_OF_MEMORY)?;
+            weights.extend(
+                more.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|w| f64::from_le_bytes(*w)),
+            );
+            Some(std::sync::Arc::new(
+                infer::ExchangeRacks::from_weights(pool.to_vec(), *rack_size as usize, weights)
+                    .map_err(|e| format!("infer_import: {e}"))?,
+            ))
+        }
+        _ => return Err(wrong()),
+    };
     let mut leaves = infer::PackedLeaves::new();
     leaves
         .try_reserve(count, tiles)
@@ -1547,7 +1648,13 @@ fn do_infer_import(bytes: &[u8]) -> Result<u32, String> {
     }
     let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
     inferences.made = handle;
-    inferences.live.insert(handle, std::sync::Arc::new(leaves));
+    inferences.live.insert(
+        handle,
+        Inferred {
+            leaves: std::sync::Arc::new(leaves),
+            racks,
+        },
+    );
     Ok(handle)
 }
 
@@ -2484,7 +2591,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         &kibitzer.available_tally,
     )? {
         OpponentLeaves::Listed(known) => (known, None),
-        OpponentLeaves::Inferred(leaves) => (Vec::new(), Some(leaves)),
+        OpponentLeaves::Inferred(inferred) => (Vec::new(), Some(inferred)),
     };
 
     // the bag in tile order and the other seats dealt from it as it lies, so
@@ -2548,10 +2655,10 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         .unwrap_or_else(|| RNG.with(|rng| rng.borrow_mut().next_u64()));
     let mut simmer = simmer::Simmer::with_generator(&game_config, game_config.own_generator()?)
         .map_err(wolges_err)?;
-    let packed = inferred.map(|leaves| simmer::KeptLeaves {
+    let packed = inferred.map(|inferred| simmer::KeptLeaves {
         seat: opponent as u8,
-        leaves,
-        racks: None,
+        leaves: inferred.leaves,
+        racks: inferred.racks,
     });
     simmer
         .prepare(
@@ -2674,15 +2781,17 @@ fn kept_leaves_of(
 }
 
 // what the opponent may hold: a list (kept_leaves_of's), or an inference's
-// leaves, shared with it
+// leaves and, after an exchange, its racks, shared with it
 enum OpponentLeaves {
     Listed(Vec<(Vec<u8>, f64)>),
-    Inferred(std::sync::Arc<infer::PackedLeaves>),
+    Inferred(Inferred),
 }
 
 // what the opponent may hold from a request's known tiles, its kept leaves, or
 // an inference (by infer's handle), never two of them; an inference's leaves
-// checked as known tiles are, none of them copied
+// checked as known tiles are, none of them copied, and an exchange's racks
+// checked as drawn from these tiles unseen (with known tiles, those racks that
+// hold them, a copy of the weights with the rest weighing 0)
 fn opponent_leaves(
     (known, kept, inferred): (Vec<u8>, Vec<WeightedLeave>, Option<u32>),
     opponent_rack: usize,
@@ -2699,9 +2808,17 @@ fn opponent_leaves(
     if !kept.is_empty() {
         return Err("kept, inferred: give one or the other".into());
     }
-    let leaves = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
+    let inferred = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
         .cloned()
         .ok_or_else(|| format!("inferred: {}", no_inference(handle)))?;
+    if let Some(racks) = &inferred.racks
+        && (racks.pool() != unseen || racks.rack_size() != opponent_rack)
+    {
+        return Err(format!(
+            "inferred: inference {handle}'s racks are of other tiles unseen or another rack's size"
+        ));
+    }
+    let leaves = &inferred.leaves;
     let mut left = vec![0u8; unseen.len()];
     for i in 0..leaves.len() {
         let leave = leaves.leave(i);
@@ -2724,9 +2841,38 @@ fn opponent_leaves(
         }
     }
     if known.is_empty() {
-        return Ok(OpponentLeaves::Inferred(leaves));
+        return Ok(OpponentLeaves::Inferred(inferred));
     }
     check_known("known", &known, opponent_rack, unseen)?;
+    if let Some(racks) = &inferred.racks {
+        let mut want = vec![0u8; unseen.len()];
+        for &tile in &known {
+            want[tile as usize] += 1;
+        }
+        let mut weights = Vec::new();
+        weights
+            .try_reserve_exact(racks.weights().len())
+            .map_err(|_| OUT_OF_MEMORY)?;
+        weights.extend_from_slice(racks.weights());
+        let mut any = false;
+        racks.each_rack(|i, counts, _| {
+            if counts.iter().zip(&want).all(|(&have, &need)| have >= need) {
+                any = true;
+            } else {
+                weights[i] = 0.0;
+            }
+        });
+        if !any {
+            return Ok(OpponentLeaves::Listed(vec![(known, 1.0)]));
+        }
+        let held =
+            infer::ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights)
+                .map_err(|e| format!("inferred: {e}"))?;
+        return Ok(OpponentLeaves::Inferred(Inferred {
+            leaves: inferred.leaves,
+            racks: Some(std::sync::Arc::new(held)),
+        }));
+    }
     let mut left = Vec::new();
     let held = (0..leaves.len())
         .filter(|&i| leaves.weight(i) > 0.0 && holds_known(leaves.leave(i), &known, &mut left))
@@ -3859,13 +4005,18 @@ fn threats_in_room(
     // none (no kept leaves, or an inference holding none) deals the whole rack
     let held = match &opponent {
         OpponentLeaves::Listed(listed) => listed.len(),
-        OpponentLeaves::Inferred(packed) => packed.len(),
+        OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
     };
     let leaves = held.max(1);
     let leave = |i: usize| match &opponent {
         _ if held == 0 => (&[][..], 1.0),
         OpponentLeaves::Listed(listed) => (&listed[i].0[..], listed[i].1),
-        OpponentLeaves::Inferred(packed) => (packed.leave(i), packed.weight(i)),
+        OpponentLeaves::Inferred(inferred) => (inferred.leaves.leave(i), inferred.leaves.weight(i)),
+    };
+    // after an exchange, the racks its mover may hold now, each whole
+    let exchange_racks = match &opponent {
+        OpponentLeaves::Inferred(inferred) => inferred.racks.as_deref(),
+        OpponentLeaves::Listed(_) => None,
     };
     let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
 
@@ -3895,7 +4046,35 @@ fn threats_in_room(
     left.resize(alphabet_len, 0);
     rest.resize(alphabet_len + 1, 0);
     let mut refused = false;
+    if let Some(racks) = exchange_racks {
+        // each rack whole, its chance its weight's share: none dealt
+        let total = racks.total();
+        racks.each_rack(|_, counts, weight| {
+            if refused {
+                return;
+            }
+            rack.clear();
+            rack.extend(
+                (0u8..)
+                    .zip(counts.iter())
+                    .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
+            );
+            if chances.try_reserve(1).is_err() {
+                refused = true;
+                return;
+            }
+            let chance = weight / total;
+            match rack_tiles.add(rack) {
+                Some((id, false)) => chances[id as usize] += chance,
+                Some((_, true)) => chances.push(chance),
+                None => refused = true,
+            }
+        });
+    }
     for (leave, weight) in (0..leaves).map(leave) {
+        if exchange_racks.is_some() {
+            break;
+        }
         if weight == 0.0 {
             continue;
         }
@@ -5061,10 +5240,10 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             Some(OpponentLeaves::Listed(known)) => {
                 packed.push(simmer::KeptLeaves::listed(opponent as u8, &known))
             }
-            Some(OpponentLeaves::Inferred(leaves)) => packed.push(simmer::KeptLeaves {
+            Some(OpponentLeaves::Inferred(inferred)) => packed.push(simmer::KeptLeaves {
                 seat: opponent as u8,
-                leaves,
-                racks: None,
+                leaves: inferred.leaves,
+                racks: inferred.racks,
             }),
             None => {}
         }
@@ -8443,7 +8622,7 @@ mod tests {
             .collect::<Vec<_>>()
         };
         let handle = inferred();
-        let leaves = INFERENCES.lock().unwrap().live[&handle].clone();
+        let leaves = INFERENCES.lock().unwrap().live[&handle].leaves.clone();
         let from_handle = sim_of(
             "tiny-infer-sim",
             &cat_board(),
@@ -8512,6 +8691,146 @@ mod tests {
         ))
         .unwrap_err();
         assert!(err.contains("is not all among the tiles unseen"), "{err}");
+        do_infer_free(again).unwrap();
+    }
+
+    // an exchange's inference holds the racks its mover may hold now, each
+    // whole (the draw came before the tiles thrown back went in): a sim given
+    // its handle deals the opponent one of them each iteration, nothing dealt
+    // from the tiles unseen; infer's tiles are those racks' chances; exported
+    // and imported they deal the same, and bytes that do not add up are
+    // refused; with a known tile, only racks holding it are dealt; threats
+    // weigh each of them whole
+    #[test]
+    fn an_exchanges_inference_deals_its_mover_whole_racks() {
+        const B: u8 = 2;
+        const D: u8 = 4;
+        const F: u8 = 6;
+        const G: u8 = 7;
+        let _one = one_infer_test();
+        tiny_lexicon("tiny-infer-exchange");
+        let rack = [S, E, A, T];
+        let others = [B, B, D, D, D, F, F, G, G, G, E, E, S, S, T, T];
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        let board = late_board(&racks);
+        let exchange = r#"{"action":"exchange","tiles":[0,0,0]}"#;
+        let answer = report(
+            &do_infer(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","play":{exchange},"fuzz":{}}}"#,
+                infer::FUZZ
+            ))
+            .unwrap(),
+        );
+        let handle = answer["handle"].as_u64().unwrap() as u32;
+        let inferred = INFERENCES.lock().unwrap().live[&handle].clone();
+        let whole = inferred.racks.clone().unwrap();
+        let tiles_of = |counts: &[u8]| {
+            (0u8..)
+                .zip(counts)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize))
+                .collect::<Vec<_>>()
+        };
+        let mut held_racks = std::collections::HashSet::new();
+        let mut held = vec![0.0; whole.num_letters()];
+        let mut total = 0.0;
+        whole.each_rack(|_, counts, weight| {
+            held_racks.insert(tiles_of(counts));
+            total += weight;
+            for (held, &count) in held.iter_mut().zip(counts) {
+                if count > 0 {
+                    *held += weight;
+                }
+            }
+        });
+        assert!(held_racks.len() > 1);
+        for (tile, held) in held.iter().enumerate() {
+            assert_near(&answer["tiles"][tile]["held"], held / total);
+        }
+        let sim_with = |more: &str| {
+            do_sim_new(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2{more}}}"#
+            ))
+            .unwrap()
+        };
+        // the opponent's rack on each of these iterations
+        let dealt = |sim: u32, iterations: std::ops::RangeInclusive<u64>| {
+            let mut sims = SIMS.lock().unwrap();
+            let sim = sims.live.get_mut(&sim).unwrap();
+            (iterations.map(|iteration| {
+                sim.simmer.restore_prepared(&sim.pristine);
+                sim.simmer.reseed(iteration_seed(sim.seed, iteration));
+                sim.simmer
+                    .prepare_iteration(Some(move_picker::stratum_at(sim.seed, iteration)))
+                    .unwrap();
+                let mut rack = sim.simmer.prepared_state().players[1].rack.clone();
+                rack.sort_unstable();
+                rack
+            }))
+            .collect::<Vec<_>>()
+        };
+        let from_handle = sim_with(&format!(r#","inferred":{handle}"#));
+        let racks_dealt = dealt(from_handle, 1..=40);
+        assert!(
+            racks_dealt
+                .iter()
+                .all(|dealt| dealt.len() == 7 && held_racks.contains(dealt))
+        );
+        assert!(racks_dealt.iter().any(|dealt| *dealt != racks_dealt[0]));
+        // exported and imported: the same racks, the same deal
+        let bytes = do_infer_export(handle).unwrap();
+        let again = do_infer_import(&bytes).unwrap();
+        let imported = INFERENCES.lock().unwrap().live[&again]
+            .racks
+            .clone()
+            .unwrap();
+        assert_eq!(
+            imported
+                .weights()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>(),
+            whole
+                .weights()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(imported.pool(), whole.pool());
+        let from_import = sim_with(&format!(r#","inferred":{again}"#));
+        assert_eq!(dealt(from_import, 1..=40), racks_dealt);
+        let mut cut = bytes.clone();
+        cut.pop();
+        let tagged = (bytes.len() - whole.weights().len() * 8 - 7 - whole.pool().len())..;
+        let mut other_tag = bytes.clone();
+        other_tag[tagged.start] = 2;
+        for bad in [cut, other_tag] {
+            let err = do_infer_import(&bad).unwrap_err();
+            assert!(err.contains("do not add up"), "{err}");
+        }
+        // a known tile: every rack dealt holds it
+        let known = sim_with(&format!(r#","known":[{B}],"inferred":{handle}"#));
+        let known_dealt = dealt(known, 1..=40);
+        assert!(
+            known_dealt
+                .iter()
+                .all(|dealt| dealt.len() == 7 && dealt.contains(&B) && held_racks.contains(dealt))
+        );
+        // threats weigh each rack whole: as many racks as the inference holds
+        let threats = serde_json::from_str::<serde_json::Value>(
+            &do_threats(
+                &format!(
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","rules":"CrosswordGame","inferred":{handle}}}"#
+                ),
+                || 0.0,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(threats["racks"], held_racks.len());
+        for sim in [from_handle, from_import, known] {
+            do_sim_free(sim).unwrap();
+        }
+        do_infer_free(handle).unwrap();
         do_infer_free(again).unwrap();
     }
 
