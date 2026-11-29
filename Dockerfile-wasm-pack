@@ -1,4 +1,4 @@
-from debian:13.7
+from debian:13.8
 
 # rust from rustup at the version named here, where the rust images keep it
 # (so panic messages name the registry's sources as before)
