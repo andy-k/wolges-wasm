@@ -19,5 +19,5 @@ for dir in "$here" "$here/wolges"; do
   esac
 done
 
-docker build - < Dockerfile-wasm-pack -t wolges-wasm-pack &&
+docker build --pull - < Dockerfile-wasm-pack -t wolges-wasm-pack &&
 docker run --rm "${mounts[@]}" wolges-wasm-pack
