@@ -6660,6 +6660,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
                     scoreless: [req.pass_turns, req.zero_turns],
                     exchanges,
                     model,
+                    opponent_known: Vec::new(),
                 },
                 endgame::PegBagChoices {
                     part: req.part.map_or((0, 1), |[k, n]| (k, n)),
@@ -11382,6 +11383,7 @@ mod tests {
                 scoreless: [0, 0],
                 exchanges: [0, 0],
                 model,
+                opponent_known: Vec::new(),
             },
             endgame::PegBagChoices {
                 part: (0, 1),
