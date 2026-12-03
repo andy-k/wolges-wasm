@@ -930,14 +930,14 @@ may lie between the opponent's rack and the bag. The request:
     leaves at the first step. It is not read when warm_from brings a table.
   pruned: true or false, optional (false if left out). The lexicon is already
     this board's pruned graph (build_kbwg), taken as it is.
-  model: string or null; required with two or more tiles in the bag, and not
-    read otherwise. What each player knows once the first move is made:
-    "info_sets", each player to move choosing blind over what it cannot see
-    until the bag empties; or "random_draws", the first move alone blind, both
-    racks then known, and each draw weighed over the tiles it may bring.
-  exchanges: array of 2 whole numbers, each 0 or more, or null; required with
-    two or more tiles in the bag, and not read otherwise. The exchanges each
-    seat has made, seat 0 first.
+  model: string or null; read while the bag holds a tile, and required as
+    below. What each player knows once the first move is made: "info_sets",
+    each player to move choosing blind over what it cannot see until the bag
+    empties; or "random_draws", the first move alone blind, both racks then
+    known, and each draw weighed over the tiles it may bring.
+  exchanges: array of 2 whole numbers, each 0 or more, or null; read while the
+    bag holds a tile, and required as below. The exchanges each seat has made,
+    seat 0 first.
   warm_from: endgame handle or null, optional. A live endgame of the same rules
     and lexicon names, whose solver table this one takes; that endgame's later
     steps start with an empty table. The bag may hold tiles in either.
@@ -966,10 +966,9 @@ may lie between the opponent's rack and the bag. The request:
 
 endgame_new refuses an empty rack, a rack that is not full while the bag holds
 a tile, a position whose opponent holds no tiles, and model or exchanges left
-out where the search has tiles in the bag. Under a cap, an endgame with two or
-more tiles in the bag whose ways the tiles may lie do not fit throws
-out_of_memory. So does one whose root_moves or root_ids do not fit, under a cap
-or not.
+out where they are required (below). Under a cap, an endgame with tiles in the
+bag whose ways the tiles may lie do not fit throws out_of_memory. So does one
+whose root_moves or root_ids do not fit, under a cap or not.
 
 Given root_moves or root_ids, endgame_step chooses its play among those plays
 alone, and searches the replies and the moves after them as without it. With an
@@ -988,13 +987,13 @@ holding -128 ("invalid blank tile") or a score past 2147483 points either way
 way. root_ids is refused for an endgame with no shortlist ("no shortlist
 attached") or with an id the shortlist lacks ("shortlist move 9: none such").
 
-With one tile in the bag, under rules that allow an exchange while the bag
-holds a tile (Spanish), the endgame searches as one with two or more tiles in
-the bag does, with root_moves, root_ids, or neither, and all this file gives
-for two or more tiles in the bag then holds for it: model and exchanges are
-required, part and estimates may be given, and its steps answer as with two or
-more tiles. So does one with one tile in the bag given part, estimates, or
-cuts, under any rules.
+model and exchanges are required with two or more tiles in the bag; with one
+tile, under rules that allow an exchange while the bag holds a tile (Spanish);
+and with one tile when part or cuts is given or estimates is true. Otherwise,
+with one tile in the bag, model left out is "random_draws" and exchanges left
+out is [0, 0]. An endgame with one tile in the bag is searched as one with
+more, with root_moves, root_ids, or neither, and all this file gives for tiles
+in the bag holds for it.
 
 An endgame holds its rules, the lexicon pruned for its board (under a cap
 without room for the prune, the lexicon itself), and its solver's table from
@@ -1028,8 +1027,8 @@ it stands. The request:
     place from to before place to, and candidates_total; a place past the last
     reads as the last.
   brief: true or false, optional (false if left out). Give only the answer's
-    state, with no line, tiles, or candidates; with draws_of or
-    candidates_range, the answer those ask for.
+    state, with no line or candidates; with draws_of or candidates_range, the
+    answer those ask for.
 
 The fields that shape the answer do not change the solve.
 
@@ -1037,9 +1036,9 @@ A priority changes neither which plays are candidates nor what an exact answer
 means: the moves it leaves out are still valued, and values already found stay.
 A step may give another priority to steer what it values, or none. With tiles
 in the bag, priority orders the moves the pass under way has yet to value, and
-a step needs an ms above 0 for it to order anything. With an empty bag, the
-solve that ms runs keeps its own order, and priority orders the moves of
-first_moves_ms, as in
+a step orders nothing unless it solves, its ms above 0 or left out. With an
+empty bag, the solve that ms runs keeps its own order, and priority orders the
+moves of first_moves_ms, as in
 
   {"ms":0,"first_moves_ms":200,"priority":[{"action":"exchange","tiles":[]}]}
 
@@ -1067,9 +1066,6 @@ The answer:
     the other from there to the game's end, in points.
   win: with tiles in the bag, the share of the ways the tiles may lie that the
     play wins, a tie counting half; left out with value.
-  tiles: with one tile in the bag, an object of tile, count, and value for each
-    tile the bag may hold: how many of it are unseen, and the play's gain if it
-    is the one in the bag.
   candidates: with tiles in the bag, every play the search valued, the best
     first. With an empty bag, the first moves first_moves_ms valued, the best
     first; left out before, and left out again by a later step whose solve
@@ -1091,8 +1087,7 @@ Each candidate:
   win: the share of the ways the tiles may lie that it wins, a tie counting
     half; with an empty bag, 1, 0.5, or 0 by the lead it ends with.
   value: its gain, in points, as the answer's value is the answer's play's.
-  tiles: with one tile in the bag, as the answer's tiles, for this play.
-  deals: with two or more tiles in the bag, the deals its value counts.
+  deals: with tiles in the bag, the deals its value counts.
   draws: given only for draws_of's candidate: for each way the tiles may lie
     (with one tile in the bag, each tile it may be), an object of tiles, the
     bag's tiles; count, the deals that give them; value, the play's gain then;
