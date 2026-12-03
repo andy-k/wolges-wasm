@@ -177,7 +177,8 @@ passes or six scoreless turns, does not count an exchange as scoreless, and
 allows three exchanges a player. Spanish ends it after four passes or twelve
 scoreless turns, counts a play challenged off the board as a pass, never ends a
 game on an empty board by scoreless turns, and allows an exchange while the bag
-holds a tile. Under the others an exchange needs 7 tiles in the bag.
+holds a tile. Italian allows an exchange while the bag holds 3 tiles or more.
+Under the others an exchange needs 7 tiles in the bag.
 
 
 LEXICONS AND LEAVE TABLES
