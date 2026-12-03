@@ -97,9 +97,9 @@ another is refused.
 
 An object holds the tables it was made with. Loading another table under the
 same name, or evicting the name, changes no live object; only later requests
-read the new table, or are refused. A sim given an inference holds its leaves,
-and a sim or endgame given a shortlist holds the shortlist, whether or not the
-handle is freed.
+read the new table, or are refused. A sim given an inference holds its leaves
+and racks, and a sim or endgame given a shortlist holds the shortlist, whether
+or not the handle is freed.
 
 Handles, and the ids of a shortlist's plays, belong to the module instance that
 made them. An inference moves to another instance as bytes, by infer_export in
@@ -505,46 +505,68 @@ The answer:
     leaves of equal weight in the order of their tiles.
   tiles: one entry for each tile of the alphabet in tile order, the blank
     first. held is the chance that the opponent's rack, after the move and its
-    draw, holds one or more of the tile, the kept leave taken by the
-    inference's weights and the rest of the rack dealt from the tiles unseen
-    less that leave. prior is the same chance with the whole rack dealt from
-    the tiles unseen. With no leaves, held is prior.
+    draw, holds one or more of the tile: for an inference that holds racks
+    (below), the share of the racks' weight on racks that hold it; otherwise
+    the kept leave taken by the inference's weights and the rest of the rack
+    dealt from the tiles unseen less that leave. prior is the same chance with
+    the whole rack dealt from the tiles unseen. With no leaves, held is prior.
 
 The tiles unseen here are those the watcher cannot see after the move: not on
-the board, not placed by the move, and not on the watcher's rack. The rack
-counted is 7 tiles, or all of them when fewer.
+the board, not placed by the move unless it was challenged off, and not on the
+watcher's rack. The rack counted is 7 tiles, or all of them when fewer.
 
 No leave is inferred when the bag before the move is empty, when the move's
-draw empties it, when the move is a pass, or when the move is an exchange of
-one or more tiles and the bag holds too few tiles to exchange. The bag before the move is the tiles the
-watcher could not see less a full rack. While that bag holds tiles, a move that
-places tiles the watcher holds or the board has is refused. A move that is no
-move on the board is refused whatever the bag holds: an exchange of more than 7
-tiles, or a placement whose lane or idx is off the board, whose word is empty
-or runs past the board's edge, or whose word holds a tile outside the alphabet.
+draw empties it, when the move is a pass and weigh_passes is false, or when the
+move is an exchange of one or more tiles and the bag holds too few tiles to
+exchange. The bag before the move is the tiles the watcher could not see less a
+full rack. While that bag holds tiles, a move that places tiles the watcher
+holds or the board has is refused. A move that is no move on the board is
+refused whatever the bag holds: an exchange of more than 7 tiles, or a
+placement whose lane or idx is off the board, whose word is empty or runs past
+the board's edge, or whose word holds a tile outside the alphabet.
+
+An inference that holds leaves after a pass weighed with weigh_passes, or after
+an exchange of no more tiles than the bag before the move holds, holds racks as
+well: each rack of 7 tiles the mover may hold after the move, whole, with its
+weight. An exchange draws before the tiles it throws back go in the bag, so its
+racks are the mover's whole racks, not a kept leave and a deal from the tiles
+unseen. The racks keep a weight for every rack of 7 tiles the alphabet can
+make, a tile any number of times, whether the tiles unseen hold it or not:
+4,272,048 weights under English rules.
 
 infer keeps the tables it makes for the last rules and leave table it was asked
 about, until it is asked about others or that leave table is loaded again or
 evicted.
 
 infer_free(handle) frees an inference and answers undefined. A sim given the
-inference keeps its leaves.
+inference keeps its leaves and racks.
 
-infer_export(handle) answers a Uint8Array of the inference's leaves, for
-infer_import in another instance: the count of leaves, then the count of their
-tiles in all, each a 32-bit little-endian whole number; a byte for each leave's
-length; every leave's tiles one after another; and each leave's weight, a
-64-bit little-endian float; all in the order held. An inference too large to
-write so is refused.
+infer_export(handle) answers a Uint8Array of the inference's leaves and racks,
+for infer_import in another instance: the count of leaves, then the count of
+their tiles in all, each a 32-bit little-endian whole number; a byte for each
+leave's length; every leave's tiles one after another; and each leave's
+weight, a 64-bit little-endian float; all in the order held. For an inference
+that holds racks the bytes go on: the byte 1; a byte for the rack's size, 7,
+and one for the count of tiles in the alphabet; a byte for each tile in tile
+order, its count among the tiles unseen; the count of racks, a 32-bit
+little-endian whole number; and each rack's weight, a 64-bit little-endian
+float, in wolges's rank order of the racks. Under English rules the racks'
+weights take 34,176,384 bytes. An inference too large to write so is refused.
 
 infer_import(bytes) takes such a Uint8Array and answers the handle of a new
-inference holding its leaves, freed by infer_free. Bytes whose counts do not
-add up are refused with "infer_import: the bytes do not add up". A weight below
-0 or not finite is refused with "infer_import: a leave's weight must be finite
-and 0 or more", and weights whose sum is not finite with "infer_import: the
-leaves' weights must sum to a finite total". The weights are taken as they are.
+inference holding its leaves, and its racks where the bytes go on to them,
+freed by infer_free. Bytes whose counts do not add up are refused with
+"infer_import: the bytes do not add up". A weight below 0 or not finite is
+refused with "infer_import: a leave's weight must be finite and 0 or more", and
+weights whose sum is not finite with "infer_import: the leaves' weights must
+sum to a finite total". Racks with other than one weight for every rack of
+their size, with a weight that is not finite, or whose weights above 0 do not
+sum to a finite number are refused with "infer_import: " and the reason, as in
+"infer_import: an exchange's racks: 5 weights, not 4272048". The weights are
+taken as they are.
 
-infer_export and infer_import throw out_of_memory where the leaves do not fit.
+infer_export and infer_import throw out_of_memory where the leaves or the
+racks' weights do not fit.
 
 
 WHAT THE OPPONENT MAY PLAY NEXT
