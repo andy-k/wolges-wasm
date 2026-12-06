@@ -221,17 +221,14 @@ struct ScoreRequest {
     plays: Vec<kibitzer::JsonPlay>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
-#[serde(tag = "result")]
 pub enum ScoredPlay {
-    #[serde(rename = "error")]
-    Error { error: String },
-    #[serde(rename = "scored")]
+    Error {
+        error: String,
+    },
     Scored {
         canonical: bool,
         valid: bool,
         invalid_words: Vec<Vec<u8>>,
-        #[serde(flatten)]
         json_play_with_equity: kibitzer::JsonPlayWithEquity,
     },
 }
