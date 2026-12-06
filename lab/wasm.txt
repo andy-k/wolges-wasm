@@ -911,7 +911,8 @@ endgame_new(request) makes an endgame of a position, for endgame_step to solve,
 and answers its handle. The bag holds the tiles unseen less a full rack, and
 the opponent holds the rest. With an empty bag the solve is exact play to the
 game's end. With tiles in the bag, the search weighs every way the tiles unseen
-may lie between the opponent's rack and the bag. The request:
+may lie between the opponent's rack and the bag, with any tiles known to be on
+that rack (known, below) always on it. The request:
 
   rack: rack, required, 1 to 7 tiles, and 7 when the bag holds a tile.
   board: board, required.
@@ -938,6 +939,8 @@ may lie between the opponent's rack and the bag. The request:
   exchanges: array of 2 whole numbers, each 0 or more, or null; read while the
     bag holds a tile, and required as below. The exchanges each seat has made,
     seat 0 first.
+  known: rack, optional ([] if left out); read while the bag holds a tile.
+    Tiles the opponent is known to hold.
   warm_from: endgame handle or null, optional. A live endgame of the same rules
     and lexicon names, whose solver table this one takes; that endgame's later
     steps start with an empty table. The bag may hold tiles in either.
@@ -965,10 +968,11 @@ may lie between the opponent's rack and the bag. The request:
     exchanges included.
 
 endgame_new refuses an empty rack, a rack that is not full while the bag holds
-a tile, a position whose opponent holds no tiles, and model or exchanges left
-out where they are required (below). Under a cap, an endgame with tiles in the
-bag whose ways the tiles may lie do not fit throws out_of_memory. So does one
-whose root_moves or root_ids do not fit, under a cap or not.
+a tile, a position whose opponent holds no tiles, model or exchanges left out
+where they are required (below), and known tiles that are more than a rack
+holds or not all among the tiles unseen. Under a cap, an endgame with tiles in
+the bag whose ways the tiles may lie do not fit throws out_of_memory. So does
+one whose root_moves or root_ids do not fit, under a cap or not.
 
 Given root_moves or root_ids, endgame_step chooses its play among those plays
 alone, and searches the replies and the moves after them as without it. With an

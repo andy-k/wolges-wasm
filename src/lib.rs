@@ -5390,8 +5390,9 @@ fn page_clock() -> std::time::Duration {
 // far), and the most memory the wasm may hold while it solves, in MiB. With
 // none given, the solver's table grows until the page refuses it more; a caller
 // whose page may be refused sooner than it can cope with (a phone's browser)
-// gives one. With a tile in the bag the rack is full; with two or more, the
-// model and the exchanges below are the position's too
+// gives one. With a tile in the bag the rack is full and the position holds
+// the tiles known to be on the opponent's rack (none by default); with two or
+// more, the model and the exchanges below are the position's too
 #[derive(serde::Deserialize)]
 struct EndgameNewRequest {
     shortlist: Option<u32>,
@@ -5405,6 +5406,8 @@ struct EndgameNewRequest {
     turn: u8,
     zero_turns: u16,
     pass_turns: u16,
+    #[serde(default)]
+    known: Vec<u8>,
     #[serde(default)]
     max_memory_mb: Option<usize>,
     root_moves: Option<Vec<kibitzer::JsonPlay>>,
@@ -6602,6 +6605,8 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         if exchanges.iter().any(|&made| made < 0) {
             return Err(format!("exchanges: each must be >= 0, found {exchanges:?}"));
         }
+        // the opponent's rack is full with a tile in the bag
+        check_known("known", &req.known, rack_size, &unseen)?;
         Some((model, exchanges))
     } else {
         None
@@ -6660,7 +6665,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
                     scoreless: [req.pass_turns, req.zero_turns],
                     exchanges,
                     model,
-                    opponent_known: Vec::new(),
+                    opponent_known: req.known,
                 },
                 endgame::PegBagChoices {
                     part: req.part.map_or((0, 1), |[k, n]| (k, n)),
@@ -10935,6 +10940,89 @@ mod tests {
             endgame_step(empty, r#"{"ms":0,"brief":true}"#)
         );
         do_endgame_free(empty).unwrap();
+    }
+
+    // tiles known to be on the opponent's rack, with a tile in the bag: the
+    // bag never holds them, so each play keeps its draws but those of a known
+    // tile, as they were, and its value is their weighted mean; known tiles
+    // not all among the tiles unseen, or more than the opponent's rack holds,
+    // are refused, and an empty bag does not read them
+    #[test]
+    fn a_pre_endgame_keeps_the_known_tiles_on_the_opponents_rack() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I];
+        let more = |known: &str| {
+            format!(r#","model":"random_draws","exchanges":[0,0],"cuts":false{known}"#)
+        };
+        let solve = |known: &str| {
+            let handle = endgame_of("tiny-end-known", &rack, &others, &more(known)).unwrap();
+            let mut answer = endgame_step(handle, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            answer["candidates"] = serde_json::Value::Array(with_draws(handle, &answer));
+            do_endgame_free(handle).unwrap();
+            answer
+        };
+        let blind = solve("");
+        let knowing = solve(&format!(r#","known":[{E}]"#));
+        // a candidate's draws in one order, those of an E left out when asked
+        let draws = |candidate: &serde_json::Value, but_e: bool| {
+            let mut rows = (candidate["draws"].as_array().unwrap().iter())
+                .filter(|row| !but_e || row["tiles"] != serde_json::json!([E]))
+                .map(|row| row.to_string())
+                .collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows
+        };
+        let before = blind["candidates"].as_array().unwrap();
+        let after = knowing["candidates"].as_array().unwrap();
+        assert_eq!(after.len(), before.len(), "{knowing}");
+        let mut changed = false;
+        for candidate in after {
+            let was = (before.iter())
+                .find(|was| was["play"] == candidate["play"])
+                .unwrap();
+            assert_eq!(draws(candidate, false), draws(was, true), "{candidate}");
+            let rows = candidate["draws"].as_array().unwrap();
+            let count = |row: &serde_json::Value| row["count"].as_f64().unwrap();
+            let total = rows.iter().map(count).sum::<f64>();
+            let mean = (rows.iter())
+                .map(|row| count(row) * row["value"].as_f64().unwrap())
+                .sum::<f64>()
+                / total;
+            let value = candidate["value"].as_f64().unwrap();
+            assert!((value - mean).abs() < 0.001, "{candidate}");
+            changed |= (value - was["value"].as_f64().unwrap()).abs() >= 0.001;
+        }
+        assert!(changed, "{blind} {knowing}");
+        for (known, refused) in [
+            (
+                format!("[{A}]"),
+                format!("known: [{A}] are not all among the tiles unseen"),
+            ),
+            (
+                format!("[{E},{E}]"),
+                format!("known: [{E}, {E}] are not all among the tiles unseen"),
+            ),
+            (
+                format!("{others:?}"),
+                format!(
+                    "known: {} tiles, but the opponent's rack holds {}",
+                    others.len(),
+                    rack.len()
+                ),
+            ),
+        ] {
+            let asked = more(&format!(r#","known":{known}"#));
+            let err = endgame_of("tiny-end-known", &rack, &others, &asked).unwrap_err();
+            assert_eq!(err, refused);
+        }
+        let empty = endgame_of(
+            "tiny-end-known",
+            &[S, E, A, T],
+            &[A, T, E],
+            &format!(r#","known":[{S}]"#),
+        );
+        do_endgame_free(empty.unwrap()).unwrap();
     }
 
     // a range of the candidates reads the whole answer's from the first to
