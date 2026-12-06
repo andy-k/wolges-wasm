@@ -3536,7 +3536,7 @@ impl ThreatSums {
 // a sum over the racks counted exactly plus each times one over the racks
 // drawn, read an entry at a time so that no table of them is made; an entry
 // past either's end adds nothing
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct ThreatTotal<'a> {
     exact: &'a [f64],
     drawn: &'a [f64],
