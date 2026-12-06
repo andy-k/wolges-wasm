@@ -1862,7 +1862,7 @@ fn pruning_of(req: &SimStepRequest) -> Result<Option<Pruning>, String> {
 
 // where a sim's candidate stands: rolled out every iteration, held out by the
 // caller, or held out by the sim as behind the leader
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum SimState {
     Running,
     Paused,
@@ -1870,7 +1870,7 @@ enum SimState {
 }
 
 impl SimState {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Paused => "paused",
