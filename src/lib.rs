@@ -1833,7 +1833,7 @@ struct SimStepRequest {
 
 // how a step prunes: every so many of the sim's iterations, behind by so many
 // standard errors, decided within so much of 0 or 1
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Pruning {
     every: u64,
     z: f64,
@@ -2214,7 +2214,7 @@ impl Sim {
             }
             self.iterations = iteration;
             stepped += 1;
-            if let Some(pruning) = pruning
+            if let Some(pruning) = &pruning
                 && iteration.is_multiple_of(pruning.every)
             {
                 prune_behind(&mut self.candidates, pruning.z, pruning.decided);
