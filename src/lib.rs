@@ -4907,7 +4907,6 @@ const STANDING_RUNNING: u8 = 1;
 const STANDING_PAUSED: u8 = 2;
 
 // what a change does to each play given
-#[derive(Clone, Copy)]
 enum SimChange {
     Add,
     Remove,
@@ -4941,7 +4940,7 @@ fn do_sim_change(handle: u32, plays_str: &str, change: SimChange) -> Result<Stri
         let at = sim.candidates.iter().position(|c| held.is(c));
         let was = at.map_or("absent", |at| sim.candidates[at].state.name());
         sim.change_candidate(
-            change,
+            &change,
             at,
             None,
             &held.play,
@@ -4988,7 +4987,7 @@ pub fn sim_resume(sim: u32, plays_str: String) -> Result<String, JsValue> {
 impl Sim {
     fn change_candidate(
         &mut self,
-        change: SimChange,
+        change: &SimChange,
         at: Option<usize>,
         id: Option<u32>,
         play: &movegen::Play,
@@ -5130,14 +5129,14 @@ fn do_sim_change_ids(handle: u32, ids: &[u32], change: SimChange) -> Result<Vec<
                 None => 0.0,
             },
         };
-        match (change, at) {
+        match (&change, at) {
             (SimChange::Remove, Some(at)) => removed[at] = true,
             (SimChange::Add, None) => {
                 by_id.insert(id, sim.candidates.len());
                 removed.push(false);
-                sim.change_candidate(change, at, Some(id), play, false, static_equity);
+                sim.change_candidate(&change, at, Some(id), play, false, static_equity);
             }
-            _ => sim.change_candidate(change, at, Some(id), play, false, static_equity),
+            _ => sim.change_candidate(&change, at, Some(id), play, false, static_equity),
         }
     }
     if removed.contains(&true) {
@@ -6036,7 +6035,7 @@ impl Endgame {
     fn change_root(
         &mut self,
         play: &movegen::Play,
-        change: SimChange,
+        change: &SimChange,
         memory: fn() -> usize,
     ) -> Result<u8, String> {
         if self.root_plays.is_empty() {
@@ -6865,7 +6864,7 @@ fn endgame_change(
         let was = if let Some(progress) = endgame.peg_bag.as_mut() {
             standing(progress.change(play, peg_change()))
         } else {
-            endgame.change_root(play, change, page_memory)?
+            endgame.change_root(play, &change, page_memory)?
         };
         before.push(was);
     }
