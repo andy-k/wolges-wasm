@@ -6,9 +6,10 @@
 // sim_step, sim_add, sim_remove, sim_pause, sim_resume, sim_set, sim_free,
 // threats_new, threats_step, threats_free, endgame_new, endgame_step,
 // endgame_add, endgame_remove, endgame_pause, endgame_resume, endgame_free,
-// build_kbwg. Each keeps its name, its meaning, and its json keys; a change is
-// additive, a new meaning takes a new name, and an old one goes only in a
-// commit that says it removes it. The build identity is version(), never a
+// build_kbwg. Each keeps its name, its meaning, and its json keys. A request
+// gives every field, but sim_set's may leave any out to keep it; an answer
+// only gains keys. A new meaning takes a new name, and an old one goes only in
+// a commit that says it removes it. The build identity is version(), never a
 // field. Every other export is free to change.
 
 use rand::prelude::*;
@@ -194,8 +195,8 @@ fn wolges_err(err: wolges::error::BoxAnyError) -> String {
 // lexicon: kwg.
 // leave: klv.
 // rules: hardcoded on startup.
-// exchanges: how many exchanges the rack's player has made (0 if not given),
-//  so rules with a cap offer none past it.
+// exchanges: how many exchanges the rack's player has made, so rules with a
+//  cap offer none past it.
 #[derive(serde::Deserialize)]
 struct AnalyzeRequest {
     rack: Vec<u8>,
@@ -206,7 +207,6 @@ struct AnalyzeRequest {
     lexicon: String,
     leave: String,
     rules: String,
-    #[serde(default)]
     exchanges: i16,
 }
 
@@ -1142,10 +1142,10 @@ fn do_hooks(req_str: &str) -> Result<String, String> {
 // wolges's sims infer them: the board before it, the rack of the one who
 // watches (empty for one who sees none), the move as a sim takes one (an
 // exchange's tiles read only for how many), how far it may fall short of a
-// rack's best (fuzz, in points), and how many of the likeliest leaves to list
-// (none unless asked). The leaves, weighted to sum to 1 and millions of them at
-// times, stay here under a handle sim_new and sim_set take; none when nothing
-// is inferred, as when the bag is empty or the move's draw empties it
+// rack's best (fuzz, in points), and how many of the likeliest leaves to list.
+// The leaves, weighted to sum to 1 and millions of them at times, stay here
+// under a handle sim_new and sim_set take; none when nothing is inferred, as
+// when the bag is empty or the move's draw empties it
 #[derive(serde::Deserialize)]
 struct InferRequest {
     rack: Vec<u8>,
@@ -1156,9 +1156,7 @@ struct InferRequest {
     rules: String,
     play: SimPlay,
     fuzz: f64,
-    #[serde(default)]
     list: usize,
-    #[serde(default)]
     weigh_passes: bool,
 }
 
@@ -1708,13 +1706,14 @@ fn do_prune_pays(req_str: &str) -> Result<bool, String> {
 // points, the seat to move, and the scoreless turns and the passes in a row so
 // far; each seat's rack size, by default the mover's rack with full racks for
 // the others dealt in turn from the tiles unseen while enough are left), the
-// tiles known to be on the opponent's rack (none by default), the plies each
-// rollout plays (always given, null for every ply to the game's end; past them,
-// while the bag is empty, it plays on to the game's end), the seed its draws
-// come from (a random one if none), and, for a sim run in parts, which part of
-// how many this is. A new sim holds no candidates.
+// tiles known to be on the opponent's rack ([] for none), the plies each
+// rollout plays (null for every ply to the game's end; past them, while the
+// bag is empty, it plays on to the game's end), the seed its draws come from
+// (null for a random one), and, for a sim run in parts, which part of how many
+// this is. A new sim holds no candidates.
 #[derive(serde::Deserialize)]
 struct SimNewRequest {
+    #[serde(deserialize_with = "nullable")]
     shortlist: Option<u32>,
     rack: Vec<u8>,
     #[serde(rename = "board")]
@@ -1726,28 +1725,24 @@ struct SimNewRequest {
     turn: u8,
     zero_turns: u16,
     pass_turns: u16,
-    #[serde(default)]
     known: Vec<u8>,
     #[serde(deserialize_with = "nullable")]
     plies: Option<usize>, // null: every ply to the game's end
-    #[serde(default)]
     kept: Vec<WeightedLeave>, // the leaves the opponent may hold, as the caller weighs them
+    #[serde(deserialize_with = "nullable")]
     inferred: Option<u32>, // an inference's leaves the opponent may hold, by infer's handle
-    #[serde(default)]
-    opponents_pass: bool, // every seat but the mover's passes in a rollout
+    opponents_pass: bool,     // every seat but the mover's passes in a rollout
+    #[serde(deserialize_with = "nullable")]
     seed: Option<u64>,
-    #[serde(default)]
     part: u64,
-    #[serde(default = "one_part")]
     parts: u64,
     // the most memory the wasm may hold while the sim runs, in MiB (none: no
     // cap): the late graph is pruned only where it fits, else the sim walks
     // the lexicon's own, and a step stops, out of memory, once no room is left
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     max_memory_mb: Option<usize>,
     // the lexicon is already this board's prune (build_kbwg's), taken as it
     // is: never pruned again
-    #[serde(default)]
     pruned: bool,
 }
 
@@ -1760,16 +1755,12 @@ where
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-fn one_part() -> u64 {
-    1
-}
-
 // a play as a caller names one to a sim: as play_score takes one, but its score
-// may be left out, since the sim counts it again. Other fields are not read, so
-// a play as an answer gives it back may be passed as it is. A placement may add
-// "bonus" points to its score (a challenge's, as "[and +5]"), or be
-// "challenged_off" the board: it scores nothing, the tiles go back on the rack,
-// and its turn counts as a scoreless one.
+// may be left out, since the sim counts it again. Other fields are not read. A
+// placement gives "bonus" points added to its score (a challenge's, as "[and
+// +5]"; 0 for none), and whether it was "challenged_off" the board: then it
+// scores nothing, the tiles go back on the rack, and its turn counts as a
+// scoreless one.
 #[derive(serde::Deserialize)]
 #[serde(tag = "action")]
 enum SimPlay {
@@ -1781,9 +1772,7 @@ enum SimPlay {
         lane: i8,
         idx: i8,
         word: Box<[i8]>,
-        #[serde(default)]
         bonus: i32,
-        #[serde(default)]
         challenged_off: bool,
     },
 }
@@ -1821,18 +1810,24 @@ impl SimPlay {
 // iterations both ran.
 #[derive(serde::Deserialize)]
 struct SimStepRequest {
+    #[serde(deserialize_with = "nullable")]
     iterations: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
     ms: Option<f64>,
     prune: bool,
+    #[serde(deserialize_with = "nullable")]
     prune_every: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
     prune_z: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
     prune_decided: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
     against: Option<SimPlay>,
+    #[serde(deserialize_with = "nullable")]
     against_id: Option<u32>,
-    #[serde(default)]
     compact: bool,
     // the sim's cap from this step on, in MiB, as sim_new's max_memory_mb
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     max_memory_mb: Option<usize>,
 }
 
@@ -2889,28 +2884,32 @@ fn opponent_leaves(
 // (a count each tile) or as the rack of the one who watches, not both; what
 // the opponent holds as sim_new takes it (one of known, kept (or leaves), and
 // inferred; none: a rack's tiles, or all unseen when fewer, dealt from the
-// tiles unseen); count, how many best plays to list (all if not given); ms, a
-// time to run, listing included (none: no limit; threats_new ignores it);
-// seed, for the racks drawn when ms runs out; square, [row, col], to list only
-// the plays placing a tile there. The tiles the watcher would draw stay
-// unseen, so a board with a play on it asks after it.
+// tiles unseen); count, how many best plays to list (none: all); ms, a time to
+// run, listing included (none: no limit; threats_new ignores it); seed, for
+// the racks drawn when ms runs out; square, [row, col], to list only the plays
+// placing a tile there. The tiles the watcher would draw stay unseen, so a
+// board with a play on it asks after it.
 #[derive(serde::Deserialize)]
 struct ThreatsRequest {
-    #[serde(default)]
     rack: Vec<u8>,
     #[serde(rename = "board")]
     board_tiles: Vec<Vec<i8>>,
     lexicon: String,
     rules: String,
+    #[serde(deserialize_with = "nullable")]
     unseen: Option<Vec<u8>>,
-    #[serde(default)]
     known: Vec<u8>,
-    #[serde(default, alias = "leaves")]
+    #[serde(alias = "leaves")]
     kept: Vec<WeightedLeave>,
+    #[serde(deserialize_with = "nullable")]
     inferred: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
     count: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
     ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
     seed: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
     square: Option<[usize; 2]>,
 }
 
@@ -4802,8 +4801,11 @@ fn do_threats_new(req_str: &str) -> Result<u32, String> {
 // threats_new was asked for)
 #[derive(serde::Deserialize)]
 struct ThreatsStepRequest {
+    #[serde(deserialize_with = "nullable")]
     ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
     count: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
     square: Option<[usize; 2]>,
 }
 
@@ -5388,14 +5390,16 @@ fn page_clock() -> std::time::Duration {
 // endgame_new: a position (rack, board, lexicon, rules, each seat's score in
 // points, the seat to move, and the scoreless turns and the passes in a row so
 // far), and the most memory the wasm may hold while it solves, in MiB. With
-// none given, the solver's table grows until the page refuses it more; a caller
-// whose page may be refused sooner than it can cope with (a phone's browser)
-// gives one. With a tile in the bag the rack is full and the position holds
-// the tiles known to be on the opponent's rack (none by default); with two or
-// more, the model and the exchanges below are the position's too
+// none (null), the solver's table grows until the page refuses it more; a
+// caller whose page may be refused sooner than it can cope with (a phone's
+// browser) gives one. With a tile in the bag the rack is full and the position
+// holds the tiles known to be on the opponent's rack ([] for none); with two
+// or more, the model and the exchanges below are the position's too
 #[derive(serde::Deserialize)]
 struct EndgameNewRequest {
+    #[serde(deserialize_with = "nullable")]
     shortlist: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
     root_ids: Option<Vec<u32>>,
     rack: Vec<u8>,
     #[serde(rename = "board")]
@@ -5406,44 +5410,42 @@ struct EndgameNewRequest {
     turn: u8,
     zero_turns: u16,
     pass_turns: u16,
-    #[serde(default)]
     known: Vec<u8>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     max_memory_mb: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
     root_moves: Option<Vec<kibitzer::JsonPlay>>,
     // the solver's table from the start, in MiB (none or 0: it grows from one
     // bucket), held to half of max_memory_mb, as a growing table holds its old
     // buckets beside the new ones
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     reserve_mb: Option<usize>,
     // the lexicon is already this board's prune (build_kbwg's), taken as it
     // is: never pruned again
-    #[serde(default)]
     pruned: bool,
     // with two tiles or more in the bag: what each player knows once the first
     // move is made ("info_sets" or "random_draws", wolges's PegModel), and the
     // exchanges each seat has made
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     exchanges: Option<[i16; 2]>,
     // an endgame whose table this one takes, and its graph when this board
     // holds every tile of its board, the bag empty or not in either
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     warm_from: Option<u32>,
     // with two tiles or more in the bag, part k of n: the search values only
     // the splits whose index is k mod n, so n endgames (a page's workers), one
     // a part, value every split between them once; each candidate's draws of
     // all n, weighed by their counts, are the whole search's
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     part: Option<[usize; 2]>,
     // with two tiles or more in the bag, whether the search's early passes
     // value every move fast by its equity where a line still leaves tiles in
     // the bag (each such value an estimate, the answer then not exact), later
     // passes refining them to exact; off unless asked
-    #[serde(default)]
     estimates: bool,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     cuts: Option<bool>,
 }
 
@@ -5459,19 +5461,19 @@ struct EndgameNewRequest {
 // names, when it is not among them, as drawn; the search is the same
 #[derive(serde::Deserialize)]
 struct EndgameStepRequest {
+    #[serde(deserialize_with = "nullable")]
     ms: Option<f64>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     priority: Option<Vec<kibitzer::JsonPlay>>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     first_moves_ms: Option<f64>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     draws_of: Option<DrawsOf>,
     // with draws_of, its rows from the first given to before the second
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     draws_range: Option<[usize; 2]>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     candidates_range: Option<[usize; 2]>,
-    #[serde(default)]
     brief: bool,
 }
 
@@ -7260,7 +7262,7 @@ struct BuildKbwgRequest {
     rules: String,
     #[serde(rename = "board")]
     board_tiles: Vec<Vec<i8>>,
-    #[serde(default)]
+    #[serde(deserialize_with = "nullable")]
     max_memory_mb: Option<usize>,
 }
 
@@ -7388,17 +7390,15 @@ mod tests {
         assert!(capacity() < large);
     }
 
-    // analyze takes the exchanges the rack's player has made, none if not
-    // given, as wolges's i16 (a count past it is refused as the request is
-    // read; one below none, by do_analyze)
+    // analyze takes the exchanges the rack's player has made, as wolges's i16
+    // (a count past it is refused as the request is read; one below none, by
+    // do_analyze)
     #[test]
     fn analyze_takes_the_players_exchanges() {
         let base = r#""rack":[1],"board":[],"count":1,"lexicon":"x","leave":"y","rules":"z""#;
         let given =
             serde_json::from_str::<AnalyzeRequest>(&format!("{{{base},\"exchanges\":3}}")).unwrap();
         assert_eq!(given.exchanges, 3);
-        let none = serde_json::from_str::<AnalyzeRequest>(&format!("{{{base}}}")).unwrap();
-        assert_eq!(none.exchanges, 0);
         assert!(
             serde_json::from_str::<AnalyzeRequest>(&format!("{{{base},\"exchanges\":32768}}"))
                 .is_err()
@@ -7532,6 +7532,92 @@ mod tests {
         serde_json::to_string(&board).unwrap()
     }
 
+    // a request as json: the fields given (a json object), and every other one
+    // as rest has it
+    fn sent(rest: serde_json::Value, given: &str) -> String {
+        let mut request = rest;
+        let given = serde_json::from_str::<serde_json::Value>(given).unwrap();
+        for (field, value) in given.as_object().unwrap() {
+            request[field] = value.clone();
+        }
+        request.to_string()
+    }
+
+    // each a request of its kind as json: the fields given, and every other
+    // one at the value that turns its option off
+    fn infer_request(given: &str) -> String {
+        sent(serde_json::json!({"list": 0, "weigh_passes": false}), given)
+    }
+
+    fn sim_new_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "shortlist": null, "known": [], "kept": [], "inferred": null,
+                "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
+                "max_memory_mb": null, "pruned": false,
+            }),
+            given,
+        )
+    }
+
+    fn sim_step_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "iterations": null, "ms": null, "prune_every": null, "prune_z": null,
+                "prune_decided": null, "against": null, "against_id": null,
+                "compact": false, "max_memory_mb": null,
+            }),
+            given,
+        )
+    }
+
+    fn threats_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "rack": [], "unseen": null, "known": [], "kept": [], "inferred": null,
+                "count": null, "ms": null, "seed": null, "square": null,
+            }),
+            given,
+        )
+    }
+
+    fn threats_step_request(given: &str) -> String {
+        sent(
+            serde_json::json!({"ms": null, "count": null, "square": null}),
+            given,
+        )
+    }
+
+    fn endgame_new_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "shortlist": null, "root_ids": null, "known": [], "max_memory_mb": null,
+                "root_moves": null, "reserve_mb": null, "pruned": false, "model": null,
+                "exchanges": null, "warm_from": null, "part": null, "estimates": false,
+                "cuts": null,
+            }),
+            given,
+        )
+    }
+
+    fn endgame_step_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "ms": null, "priority": null, "first_moves_ms": null, "draws_of": null,
+                "draws_range": null, "candidates_range": null, "brief": false,
+            }),
+            given,
+        )
+    }
+
+    // a play as a sim play: no bonus, not challenged off
+    fn sim_play(play: &str) -> String {
+        sent(
+            serde_json::json!({"bonus": 0, "challenged_off": false}),
+            play,
+        )
+    }
+
     #[test]
     fn hooks_give_the_letters_that_fit_every_empty_square_beside_a_tile() {
         tiny_lexicon("tiny-hooks");
@@ -7594,20 +7680,20 @@ mod tests {
         } else {
             format!(r#","plies":{}"#, move_picker::DEFAULT_NUM_SIM_PLIES)
         };
-        do_sim_new(&format!(
+        do_sim_new(&sim_new_request(&format!(
             r#"{{"rack":[{S},{E},{A},{T}],"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7{plies}{more}}}"#
-        ))
+        )))
         .unwrap()
     }
 
     // S hooked onto CAT, making CATS
-    const CATS: &str = r#"{"action":"play","down":false,"lane":7,"idx":6,"word":[0,0,0,19]}"#;
+    const CATS: &str = r#"{"action":"play","down":false,"lane":7,"idx":6,"word":[0,0,0,19],"bonus":0,"challenged_off":false}"#;
     // a pass
     const PASS: &str = r#"{"action":"exchange","tiles":[]}"#;
     // A above T, making AT down
-    const AT: &str = r#"{"action":"play","down":true,"lane":8,"idx":6,"word":[1,0]}"#;
+    const AT: &str = r#"{"action":"play","down":true,"lane":8,"idx":6,"word":[1,0],"bonus":0,"challenged_off":false}"#;
     // S before CAT, making SCAT
-    const SCAT: &str = r#"{"action":"play","down":false,"lane":7,"idx":5,"word":[19,0,0,0]}"#;
+    const SCAT: &str = r#"{"action":"play","down":false,"lane":7,"idx":5,"word":[19,0,0,0],"bonus":0,"challenged_off":false}"#;
 
     #[test]
     fn analysis_refuses_malformed_plays_before_scoring() {
@@ -7615,7 +7701,7 @@ mod tests {
         let sim = sim_of(lexicon, &cat_board(), "");
         let bad = serde_json::json!({
             "action":"play", "down":false, "lane":7, "idx":6,
-            "word":[0, 0, 0, -128], "score":0,
+            "word":[0, 0, 0, -128], "score":0, "bonus":0, "challenged_off":false,
         });
         let err = do_sim_change(sim, &format!("[{bad}]"), SimChange::Add).unwrap_err();
         assert!(err.contains("invalid blank tile"), "{err}");
@@ -7624,7 +7710,7 @@ mod tests {
         let mut request = serde_json::json!({
             "rack":[S, E, A, T], "board":report(&cat_board()),
             "lexicon":lexicon, "leave":"noleave", "rules":"CrosswordGame",
-            "play":bad, "fuzz":3.0,
+            "play":bad, "fuzz":3.0, "list":0, "weigh_passes":false,
         });
         let err = do_infer(&request.to_string()).unwrap_err();
         assert!(err.contains("invalid blank tile"), "{err}");
@@ -7632,18 +7718,21 @@ mod tests {
             (
                 serde_json::json!({
                     "action":"play", "down":false, "lane":-1, "idx":6, "word":[A,S],
+                    "bonus":0, "challenged_off":false,
                 }),
                 "outside the board",
             ),
             (
                 serde_json::json!({
                     "action":"play", "down":true, "lane":7, "idx":14, "word":[A,S],
+                    "bonus":0, "challenged_off":false,
                 }),
                 "outside the board",
             ),
             (
                 serde_json::json!({
                     "action":"play", "down":false, "lane":7, "idx":6, "word":[127,S],
+                    "bonus":0, "challenged_off":false,
                 }),
                 "outside the alphabet",
             ),
@@ -7695,13 +7784,12 @@ mod tests {
         );
         let plays = report(&shortlist::do_plays(shortlist).unwrap());
         assert_eq!(plays.as_array().unwrap().len(), 3, "{plays}");
-        let cats = CATS.strip_suffix('}').unwrap();
+        let mut plus5 = report(CATS);
+        plus5["bonus"] = serde_json::json!(5);
+        let mut off = report(CATS);
+        off["challenged_off"] = serde_json::json!(true);
         assert_eq!(
-            shortlist::do_add(
-                shortlist,
-                &format!(r#"[{cats},"bonus":5}},{cats},"challenged_off":true}}]"#)
-            )
-            .unwrap(),
+            shortlist::do_add(shortlist, &format!("[{plus5},{off}]")).unwrap(),
             [1, 1]
         );
         shortlist::do_free(shortlist).unwrap();
@@ -7724,7 +7812,7 @@ mod tests {
         let ids = shortlist::do_add(shortlist, &format!("[{CATS},{PASS},{swap}]")).unwrap();
         let mut request = request;
         request["shortlist"] = serde_json::json!(shortlist);
-        let sim = do_sim_new(&request.to_string()).unwrap();
+        let sim = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
         let change = |ids: &[u32], change| do_sim_change_ids(sim, ids, change).unwrap();
         let (cats, pass, swap) = (ids[0], ids[1], ids[2]);
         assert_eq!(
@@ -7737,7 +7825,7 @@ mod tests {
         let answer = report(
             &do_sim_step(
                 sim,
-                r#"{"iterations":0,"prune":false,"compact":true}"#,
+                &sim_step_request(r#"{"iterations":0,"prune":false,"compact":true}"#),
                 || 0.0,
             )
             .unwrap(),
@@ -7765,7 +7853,7 @@ mod tests {
         let candidates = format!("[{CATS},{PASS}]");
 
         let bad = format!(
-            r#"[{PASS},{{"action":"play","down":false,"lane":7,"idx":6,"word":[0,0,0,-128]}}]"#
+            r#"[{PASS},{{"action":"play","down":false,"lane":7,"idx":6,"word":[0,0,0,-128],"bonus":0,"challenged_off":false}}]"#
         );
         assert!(shortlist::do_add(shortlist, &bad).is_err());
         assert_eq!(
@@ -7789,11 +7877,11 @@ mod tests {
         request["pass_turns"] = serde_json::json!(0);
         request["plies"] = serde_json::json!(2);
         request["seed"] = serde_json::json!(7);
-        let legacy = do_sim_new(&request.to_string()).unwrap();
+        let legacy = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
         do_sim_change(legacy, &candidates, SimChange::Add).unwrap();
 
         request["shortlist"] = serde_json::json!(shortlist);
-        let sim = do_sim_new(&request.to_string()).unwrap();
+        let sim = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
         assert!(do_sim_change_ids(sim, &[ids[0], u32::MAX], SimChange::Add).is_err());
         assert_eq!(
             do_sim_change_ids(sim, &ids, SimChange::Add).unwrap(),
@@ -7809,13 +7897,18 @@ mod tests {
             [2, 2]
         );
 
-        let plain = r#"{"iterations":2,"prune":false}"#;
-        let actual = report(&do_sim_step(sim, plain, || 0.0).unwrap());
-        assert_eq!(actual, report(&do_sim_step(legacy, plain, || 0.0).unwrap()));
+        let plain = sim_step_request(r#"{"iterations":2,"prune":false}"#);
+        let actual = report(&do_sim_step(sim, &plain, || 0.0).unwrap());
+        assert_eq!(
+            actual,
+            report(&do_sim_step(legacy, &plain, || 0.0).unwrap())
+        );
         let mut compact = report(
             &do_sim_step(
                 sim,
-                r#"{"iterations":0,"prune":false,"compact":true,"against_id":1}"#,
+                &sim_step_request(
+                    r#"{"iterations":0,"prune":false,"compact":true,"against_id":1}"#,
+                ),
                 || 0.0,
             )
             .unwrap(),
@@ -7837,7 +7930,7 @@ mod tests {
 
         request["rack"] = serde_json::json!([S, E, A]);
         assert!(
-            do_sim_new(&request.to_string())
+            do_sim_new(&sim_new_request(&request.to_string()))
                 .unwrap_err()
                 .contains("differ")
         );
@@ -7867,7 +7960,7 @@ mod tests {
     }
 
     fn step(sim: u32, req: &str) -> serde_json::Value {
-        report(&do_sim_step(sim, req, || 0.0).unwrap())
+        report(&do_sim_step(sim, &sim_step_request(req), || 0.0).unwrap())
     }
 
     // a step's fields to prune as wolges's own sims prune (every PRUNE_CADENCE
@@ -8204,7 +8297,7 @@ mod tests {
     }
 
     // CATS on the late board: S after its CAT
-    const LATE_CATS: &str = r#"{"action":"play","down":false,"lane":2,"idx":6,"word":[0,0,0,19]}"#;
+    const LATE_CATS: &str = r#"{"action":"play","down":false,"lane":2,"idx":6,"word":[0,0,0,19],"bonus":0,"challenged_off":false}"#;
 
     // infer answers as wolges's own inference does, weights made to sum to 1: a
     // new handle each time, the count, and as many of the likeliest as asked
@@ -8242,10 +8335,10 @@ mod tests {
         tiny_lexicon("tiny-infer");
         let rack = [S, E, A, T];
         let ask = |more: &str| {
-            do_infer(&format!(
+            do_infer(&infer_request(&format!(
                 r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer","leave":"noleave","rules":"CrosswordGame","play":{LATE_CATS}{more}}}"#,
                 infer_board()
-            ))
+            )))
         };
         let fuzz = infer::FUZZ;
         let answer = ask(&format!(r#","fuzz":{fuzz},"list":{}"#, u32::MAX)).unwrap();
@@ -8349,21 +8442,22 @@ mod tests {
             assert!(err.contains("fuzz"), "{err}");
         }
 
-        let adjusted = |more: &str| {
+        let adjusted = |field: &str, value: serde_json::Value| {
+            let mut play = report(LATE_CATS);
+            play[field] = value;
             report(
-                &do_infer(&format!(
-                    r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer","leave":"noleave","rules":"CrosswordGame","play":{},{more}}},"fuzz":{fuzz},"list":{}}}"#,
+                &do_infer(&infer_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer","leave":"noleave","rules":"CrosswordGame","play":{play},"fuzz":{fuzz},"list":{}}}"#,
                     infer_board(),
-                    LATE_CATS.strip_suffix('}').unwrap(),
                     u32::MAX
-                ))
+                )))
                 .unwrap(),
             )
         };
         let whole = report(&answer);
-        let plus5 = adjusted(r#""bonus":5"#);
+        let plus5 = adjusted("bonus", serde_json::json!(5));
         assert_eq!(plus5["leaves"], whole["leaves"]);
-        let off = adjusted(r#""challenged_off":true"#);
+        let off = adjusted("challenged_off", serde_json::json!(true));
         let off = off["leaves"].as_array().unwrap();
         let whole = whole["leaves"].as_array().unwrap();
         assert_eq!(off.len(), whole.len());
@@ -8434,12 +8528,12 @@ mod tests {
         // every leave inferred, the handle freed
         let ask = |leave: &str, (lexicon, rules): (&str, &str)| {
             let answer = report(
-                &do_infer(&format!(
+                &do_infer(&infer_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"{leave}","rules":"{rules}","play":{LATE_CATS},"fuzz":{},"list":{}}}"#,
                     infer_board(),
                     infer::FUZZ,
                     u32::MAX
-                ))
+                )))
                 .unwrap(),
             );
             do_infer_free(answer["handle"].as_u64().unwrap() as u32).unwrap();
@@ -8480,11 +8574,11 @@ mod tests {
             let lexicon = format!("tiny-infer-share-{rules}");
             tiny_lexicon_for(&lexicon, jumbled);
             let handle = report(
-                &do_infer(&format!(
+                &do_infer(&infer_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","play":{LATE_CATS},"fuzz":{}}}"#,
                     infer_board(),
                     infer::FUZZ
-                ))
+                )))
                 .unwrap(),
             )["handle"]
                 .as_u64()
@@ -8494,10 +8588,10 @@ mod tests {
             assert_ne!(imported, handle);
             assert_eq!(do_infer_export(imported).unwrap(), bytes, "{rules}");
             let sim = |inferred: u32| {
-                let sim = do_sim_new(&format!(
+                let sim = do_sim_new(&sim_new_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2,"inferred":{inferred}}}"#,
                     infer_board()
-                ))
+                )))
                 .unwrap();
                 do_sim_add(sim, &format!("[{PASS}]")).unwrap();
                 let answer = step(sim, r#"{"iterations":16,"prune":false}"#);
@@ -8546,12 +8640,12 @@ mod tests {
         let (rack, others) = ([S, E, A, T], [A, T, E]);
         let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
         let answer = report(
-            &do_infer(&format!(
+            &do_infer(&infer_request(&format!(
                 r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer-late","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":{}}}"#,
                 late_board(&racks),
                 infer::FUZZ,
                 u32::MAX
-            ))
+            )))
             .unwrap(),
         );
         let handle = answer["handle"].clone();
@@ -8578,7 +8672,7 @@ mod tests {
         let count = |more: &str| {
             let answer = report(
                 &do_infer(&format!(
-                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{}{more}}}"#,
+                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":0{more}}}"#,
                     cat_board(),
                     infer::FUZZ
                 ))
@@ -8587,7 +8681,6 @@ mod tests {
             do_infer_free(answer["handle"].as_u64().unwrap() as u32).unwrap();
             answer["count"].as_u64().unwrap()
         };
-        assert_eq!(count(""), 0);
         assert_eq!(count(r#","weigh_passes":false"#), 0);
         assert!(count(r#","weigh_passes":true"#) > 0);
     }
@@ -8603,11 +8696,11 @@ mod tests {
         tiny_lexicon("tiny-infer-sim");
         let inferred = || {
             let answer = report(
-                &do_infer(&format!(
+                &do_infer(&infer_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-sim","leave":"noleave","rules":"CrosswordGame","play":{CATS},"fuzz":{}}}"#,
                     cat_board(),
                     infer::FUZZ
-                ))
+                )))
                 .unwrap(),
             );
             assert!(answer["count"].as_u64().unwrap() > 0);
@@ -8670,10 +8763,10 @@ mod tests {
 
         let err = do_sim_set(from_handle, &format!(r#"{{"inferred":{again}}}"#)).unwrap_err();
         assert!(err.starts_with("sim "), "{err}");
-        let both = do_sim_new(&format!(
+        let both = do_sim_new(&sim_new_request(&format!(
             r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-sim","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"known":[{E}],"inferred":{again}}}"#,
             cat_board()
-        ))
+        )))
         .unwrap();
         do_sim_free(both).unwrap();
         for (more, said) in [
@@ -8683,18 +8776,18 @@ mod tests {
                 "kept, inferred",
             ),
         ] {
-            let err = do_sim_new(&format!(
+            let err = do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-sim","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4{more}}}"#,
                 cat_board()
-            ))
+            )))
             .unwrap_err();
             assert!(err.starts_with(said), "{err}");
         }
         // a mover holding both blanks leaves the opponent none to keep
-        let err = do_sim_new(&format!(
+        let err = do_sim_new(&sim_new_request(&format!(
             r#"{{"rack":[0,0,{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-sim","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"inferred":{again}}}"#,
             cat_board()
-        ))
+        )))
         .unwrap_err();
         assert!(err.contains("is not all among the tiles unseen"), "{err}");
         do_infer_free(again).unwrap();
@@ -8721,10 +8814,10 @@ mod tests {
         let board = late_board(&racks);
         let exchange = r#"{"action":"exchange","tiles":[0,0,0]}"#;
         let answer = report(
-            &do_infer(&format!(
+            &do_infer(&infer_request(&format!(
                 r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","play":{exchange},"fuzz":{}}}"#,
                 infer::FUZZ
-            ))
+            )))
             .unwrap(),
         );
         let handle = answer["handle"].as_u64().unwrap() as u32;
@@ -8753,9 +8846,9 @@ mod tests {
             assert_near(&answer["tiles"][tile]["held"], held / total);
         }
         let sim_with = |more: &str| {
-            do_sim_new(&format!(
+            do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2{more}}}"#
-            ))
+            )))
             .unwrap()
         };
         // the opponent's rack on each of these iterations
@@ -8824,9 +8917,9 @@ mod tests {
         // threats weigh each rack whole: as many racks as the inference holds
         let threats = serde_json::from_str::<serde_json::Value>(
             &do_threats(
-                &format!(
+                &threats_request(&format!(
                     r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","rules":"CrosswordGame","inferred":{handle}}}"#
-                ),
+                )),
                 || 0.0,
             )
             .unwrap(),
@@ -8896,10 +8989,10 @@ mod tests {
                 "kept: weights",
             ),
         ] {
-            let err = do_sim_new(&format!(
+            let err = do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-kept-bad","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4{more}}}"#,
                 cat_board()
-            ))
+            )))
             .unwrap_err();
             assert!(err.starts_with(said), "{err}");
         }
@@ -8916,14 +9009,22 @@ mod tests {
             clock.set(t + 1.0);
             t
         };
-        let answer = report(&do_sim_step(sim, r#"{"ms":3.5,"prune":false}"#, now).unwrap());
+        let answer = report(
+            &do_sim_step(sim, &sim_step_request(r#"{"ms":3.5,"prune":false}"#), now).unwrap(),
+        );
         assert_eq!(answer["stepped"], 3);
         // iterations bound it too, whichever ends first
-        let answer =
-            report(&do_sim_step(sim, r#"{"ms":1000,"iterations":2,"prune":false}"#, now).unwrap());
+        let answer = report(
+            &do_sim_step(
+                sim,
+                &sim_step_request(r#"{"ms":1000,"iterations":2,"prune":false}"#),
+                now,
+            )
+            .unwrap(),
+        );
         assert_eq!(answer["stepped"], 2);
         assert!(do_sim_step(sim, r#"{}"#, now).is_err());
-        assert!(do_sim_step(sim, r#"{"ms":-1,"prune":false}"#, now).is_err());
+        assert!(do_sim_step(sim, &sim_step_request(r#"{"ms":-1,"prune":false}"#), now).is_err());
         do_sim_free(sim).unwrap();
     }
 
@@ -8933,10 +9034,10 @@ mod tests {
     fn a_sims_scores_are_points() {
         tiny_lexicon("tiny-sim-scores");
         let sim_new = |scores: &str| {
-            do_sim_new(&format!(
+            do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-scores","leave":"noleave","rules":"CrosswordGame","turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"seed":7{scores}}}"#,
                 cat_board()
-            ))
+            )))
         };
         for (scores, ahead) in [
             (r#","scores":[1000,0]"#, true),
@@ -8963,15 +9064,15 @@ mod tests {
                 cat_board()
             )
             .replace(&format!(r#","{field}":0"#), "");
-            let err = do_sim_new(&req).unwrap_err();
+            let err = do_sim_new(&sim_new_request(&req)).unwrap_err();
             assert!(err.contains(&format!("missing field `{field}`")), "{err}");
         }
         // so are the plies, which may be null but not left out
         let req = |plies: &str| {
-            format!(
+            sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-scores","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{plies}}}"#,
                 cat_board()
-            )
+            ))
         };
         let err = do_sim_new(&req("")).unwrap_err();
         assert!(err.contains("missing field `plies`"), "{err}");
@@ -9047,10 +9148,10 @@ mod tests {
             CachedKlv::new(table).unwrap(),
         )
         .unwrap();
-        let sim = do_sim_new(&format!(
+        let sim = do_sim_new(&sim_new_request(&format!(
             r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-parts","leave":"tiny-sim-parts-leaves","rules":"CrosswordGame","scores":[100,40],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7}}"#,
             cat_board()
-        ))
+        )))
         .unwrap();
         do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
         let answer = step(sim, r#"{"iterations":32,"prune":false}"#);
@@ -9077,10 +9178,10 @@ mod tests {
     fn a_sims_passes_so_far_can_end_its_game() {
         tiny_lexicon("tiny-sim-passes");
         let plies_reached = |pass_turns: u16| {
-            let sim = do_sim_new(&format!(
+            let sim = do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-passes","leave":"noleave","rules":"CrosswordGame/german","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":{pass_turns},"plies":4,"seed":7}}"#,
                 cat_board()
-            ))
+            )))
             .unwrap();
             do_sim_add(sim, &format!("[{PASS}]")).unwrap();
             let answer = step(sim, r#"{"iterations":4,"prune":false}"#);
@@ -9432,10 +9533,10 @@ mod tests {
         // more than the opponent holds, or more than are unseen: refused
         tiny_lexicon("tiny-sim-known-bad");
         for known in ["[5,5,5,5,5,5,5,5]", "[0,0,0]"] {
-            let err = do_sim_new(&format!(
+            let err = do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-known-bad","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"known":{known}}}"#,
                 cat_board()
-            ))
+            )))
             .unwrap_err();
             assert!(err.starts_with("known: "), "{err}");
         }
@@ -9460,10 +9561,10 @@ mod tests {
         );
         tiny_lexicon("tiny-sim-known-three");
         let request = |more: &str| {
-            format!(
+            sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-known-three","leave":"noleave","rules":"three-seats","scores":[0,0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7{more}}}"#,
                 cat_board()
-            )
+            ))
         };
         let handle = do_sim_new(&request(&format!(r#","known":[{E},{E},0]"#))).unwrap();
         {
@@ -9490,11 +9591,11 @@ mod tests {
         let inference = {
             let _one = one_infer_test();
             let answer = report(
-                &do_infer(&format!(
+                &do_infer(&infer_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-known-three","leave":"noleave","rules":"CrosswordGame","play":{CATS},"fuzz":{}}}"#,
                     cat_board(),
                     infer::FUZZ
-                ))
+                )))
                 .unwrap(),
             );
             assert!(answer["count"].as_u64().unwrap() > 0);
@@ -9523,7 +9624,7 @@ mod tests {
 
         // a play the rack cannot make refuses the whole change, naming it, and
         // nothing joins
-        let off = r#"{"action":"play","down":true,"lane":8,"idx":6,"word":[26,0]}"#;
+        let off = r#"{"action":"play","down":true,"lane":8,"idx":6,"word":[26,0],"bonus":0,"challenged_off":false}"#;
         let err = do_sim_add(sim, &format!("[{SCAT},{off}]")).unwrap_err();
         assert!(err.starts_with("plays[1]: "), "{err}");
         assert_eq!(
@@ -9570,9 +9671,9 @@ mod tests {
         // E below the T of CAT: TE down, a word the tiny lexicon lacks
         let te = r#"{"action":"play","down":true,"lane":8,"idx":7,"word":[0,5]"#;
         let (phony, plus5, off) = (
-            format!("{te}}}"),
-            format!(r#"{te},"bonus":5}}"#),
-            format!(r#"{te},"challenged_off":true}}"#),
+            format!(r#"{te},"bonus":0,"challenged_off":false}}"#),
+            format!(r#"{te},"bonus":5,"challenged_off":false}}"#),
+            format!(r#"{te},"bonus":0,"challenged_off":true}}"#),
         );
         let answer = report(&do_sim_add(sim, &format!("[{phony},{plus5},{off}]")).unwrap());
         for held in answer.as_array().unwrap() {
@@ -9633,8 +9734,12 @@ mod tests {
             &serde_json::to_string(&board).unwrap(),
             "",
         );
-        let down = format!(r#"{{"action":"play","down":true,"lane":7,"idx":7,"word":[0,{T}]}}"#);
-        let across = format!(r#"{{"action":"play","down":false,"lane":8,"idx":6,"word":[0,{T}]}}"#);
+        let down = sim_play(&format!(
+            r#"{{"action":"play","down":true,"lane":7,"idx":7,"word":[0,{T}]}}"#
+        ));
+        let across = sim_play(&format!(
+            r#"{{"action":"play","down":false,"lane":8,"idx":6,"word":[0,{T}]}}"#
+        ));
         let answer = report(&do_sim_add(sim, &format!("[{down},{across}]")).unwrap());
         assert_eq!(
             (answer[0]["was"].clone(), answer[1]["was"].clone()),
@@ -9795,7 +9900,8 @@ mod tests {
         assert!(!by_equity(0.6, 1.0, d) && !by_equity(0.0, 1.0, d) && !by_equity(0.5, 0.5, d));
         // a step says whether it prunes, and to prune gives every setting, each
         // in range
-        let asked = |json: &str| pruning_of(&serde_json::from_str(json).unwrap());
+        let asked =
+            |json: &str| pruning_of(&serde_json::from_str(&sim_step_request(json)).unwrap());
         assert!(asked(r#"{"prune":false}"#).unwrap().is_none());
         let given = asked(r#"{"prune":true,"prune_every":16,"prune_z":3.5,"prune_decided":0.5}"#)
             .unwrap()
@@ -9903,10 +10009,10 @@ mod tests {
         // other prune neither
         tiny_lexicon("tiny-sim-decided");
         let far_ahead = || {
-            let sim = do_sim_new(&format!(
+            let sim = do_sim_new(&sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-decided","leave":"noleave","rules":"CrosswordGame","scores":[1000,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"seed":7}}"#,
                 cat_board()
-            ))
+            )))
             .unwrap();
             do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
             sim
@@ -9914,7 +10020,7 @@ mod tests {
         let sim = far_ahead();
         let err = do_sim_step(
             sim,
-            &format!(r#"{{"iterations":1,{}}}"#, pruning(1.1)),
+            &sim_step_request(&format!(r#"{{"iterations":1,{}}}"#, pruning(1.1))),
             || 0.0,
         )
         .unwrap_err();
@@ -9972,7 +10078,9 @@ mod tests {
         // a play not in the sim: refused before any step
         let err = do_sim_step(
             sim,
-            &format!(r#"{{"iterations":3,"prune":false,"against":{SCAT}}}"#),
+            &sim_step_request(&format!(
+                r#"{{"iterations":3,"prune":false,"against":{SCAT}}}"#
+            )),
             || 0.0,
         )
         .unwrap_err();
@@ -9998,15 +10106,20 @@ mod tests {
             after["candidates"].as_array().unwrap().len()
         );
         // a sim of a lexicon no longer cached
-        let err = do_sim_new(&format!(
+        let err = do_sim_new(&sim_new_request(&format!(
             r#"{{"rack":[{S}],"board":{},"lexicon":"tiny-sim-free","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4}}"#,
             cat_board()
-        ))
+        )))
         .unwrap_err();
         assert_eq!(err, "missing kwg");
         do_sim_free(sim).unwrap();
         for err in [
-            do_sim_step(sim, r#"{"iterations":1,"prune":false}"#, || 0.0).unwrap_err(),
+            do_sim_step(
+                sim,
+                &sim_step_request(r#"{"iterations":1,"prune":false}"#),
+                || 0.0,
+            )
+            .unwrap_err(),
             do_sim_add(sim, &format!("[{PASS}]")).unwrap_err(),
             do_sim_free(sim).unwrap_err(),
         ] {
@@ -10051,10 +10164,10 @@ mod tests {
         tiny_lexicon(lexicon);
         let racks = rack.iter().chain(others).copied().collect::<Vec<_>>();
         do_endgame_new(
-            &format!(
+            &endgame_new_request(&format!(
                 r#"{{"rack":{rack:?},"board":{},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#,
                 late_board(&racks)
-            ),
+            )),
             none_held,
         )
     }
@@ -10071,7 +10184,7 @@ mod tests {
     }
 
     fn endgame_step(handle: u32, req: &str) -> serde_json::Value {
-        report(&do_endgame_step(handle, req, frozen, held_bytes).unwrap())
+        report(&do_endgame_step(handle, &endgame_step_request(req), frozen, held_bytes).unwrap())
     }
 
     fn with_draws(handle: u32, answer: &serde_json::Value) -> Vec<serde_json::Value> {
@@ -10114,7 +10227,8 @@ mod tests {
             "plies": 2,
             "seed": 7,
         });
-        let reference = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let reference =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         let play = &full["candidates"]
@@ -10124,17 +10238,22 @@ mod tests {
             .find(|row| row["play"]["action"] == "play")
             .unwrap()["play"];
         let shortlist = shortlist::do_new(&request.to_string()).unwrap();
-        let ids = shortlist::do_add(shortlist, &format!("[{play},{PASS}]")).unwrap();
+        let ids = shortlist::do_add(
+            shortlist,
+            &format!("[{},{PASS}]", sim_play(&play.to_string())),
+        )
+        .unwrap();
         request["shortlist"] = serde_json::json!(shortlist);
 
-        let sim = do_sim_new(&request.to_string()).unwrap();
+        let sim = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
         assert_eq!(
             do_sim_change_ids(sim, &ids, SimChange::Add).unwrap(),
             [0, 0]
         );
         do_sim_free(sim).unwrap();
 
-        let endgame = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let endgame =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         do_endgame_prioritize(endgame, &[ids[1]]).unwrap();
         assert!(do_endgame_prioritize(endgame, &[u32::MAX]).is_err());
         let saved = ENDGAMES.lock().unwrap().live[&endgame].priority.clone();
@@ -10158,20 +10277,20 @@ mod tests {
         do_endgame_free(endgame).unwrap();
 
         request["root_ids"] = serde_json::json!([ids[0]]);
-        let fixed = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let fixed = do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let one = endgame_step(fixed, r#"{"ms":60000}"#);
         assert_eq!(one["exact"], true);
         assert_eq!(one["play"], *play);
         assert_eq!(one["candidates"].as_array().unwrap().len(), 1);
         do_endgame_free(fixed).unwrap();
         request["root_ids"] = serde_json::json!([ids[1], ids[1]]);
-        let twice = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let twice = do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let answer = endgame_step(twice, r#"{"ms":60000}"#);
         assert_eq!(answer["candidates"].as_array().unwrap().len(), 1);
         do_endgame_free(twice).unwrap();
         request["root_ids"] = serde_json::json!([ids[0]]);
         do_endgame_free(reference).unwrap();
-        let resumed = do_sim_new(&request.to_string()).unwrap();
+        let resumed = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
         assert_eq!(
             do_sim_change_ids(resumed, &ids, SimChange::Add).unwrap(),
             [0, 0]
@@ -10192,7 +10311,8 @@ mod tests {
             "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
             "pass_turns": 0, "model": "random_draws", "exchanges": [0, 0], "cuts": false,
         });
-        let reference = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let reference =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         let rows = full["candidates"].as_array().unwrap();
@@ -10202,7 +10322,8 @@ mod tests {
             report(&do_endgame_change(endgame, &format!("[{first}]"), change).unwrap())[0]["was"]
                 .clone()
         };
-        let endgame = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let endgame =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         assert_eq!(change(endgame, SimChange::Pause), "running");
         assert_eq!(change(endgame, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
@@ -10217,9 +10338,11 @@ mod tests {
             full["candidates"]
         );
         let shortlist = shortlist::do_new(&request.to_string()).unwrap();
-        let ids = shortlist::do_add(shortlist, &format!("[{first}]")).unwrap();
+        let ids =
+            shortlist::do_add(shortlist, &format!("[{}]", sim_play(&first.to_string()))).unwrap();
         request["shortlist"] = serde_json::json!(shortlist);
-        let endgame = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let endgame =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         endgame_step(endgame, r#"{"ms":60000}"#);
         assert_eq!(
             do_endgame_change_ids(endgame, &ids, SimChange::Remove).unwrap(),
@@ -10244,7 +10367,8 @@ mod tests {
         let one = [S, B, D, F, G, H, I, E, S, B, D, F, G, H, I];
         request["board"] = report(&late_board(&one));
         request.as_object_mut().unwrap().remove("shortlist");
-        let reference = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let reference =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         assert_eq!(full["bag"], 1);
@@ -10255,7 +10379,8 @@ mod tests {
             report(&do_endgame_change(endgame, &format!("[{first}]"), change).unwrap())[0]["was"]
                 .clone()
         };
-        let endgame = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let endgame =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         assert_eq!(change(endgame, SimChange::Pause), "running");
         assert_eq!(change(endgame, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
@@ -10289,7 +10414,8 @@ mod tests {
             "pass_turns": 0,
         });
         let step = r#"{"ms":60000,"first_moves_ms":60000}"#;
-        let reference = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let reference =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         let full = endgame_step(reference, step);
         assert_eq!(full["exact"], true);
         assert_eq!(full["bag"], 0);
@@ -10306,7 +10432,8 @@ mod tests {
         let answered = |a: &serde_json::Value| {
             ["play", "value", "exact", "candidates"].map(|key| a[key].clone())
         };
-        let endgame = do_endgame_new(&request.to_string(), none_held).unwrap();
+        let endgame =
+            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
         assert_eq!(change(endgame, &first, SimChange::Pause), "running");
         assert_eq!(change(endgame, &first, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, step), full);
@@ -10376,14 +10503,15 @@ mod tests {
                 let ids = shortlist::do_add(shortlist, &format!("[{PASS}]")).unwrap();
                 let mut attached = request.clone();
                 attached["shortlist"] = serde_json::json!(shortlist);
-                let endgame = do_endgame_new(&attached.to_string(), none_held).unwrap();
+                let endgame =
+                    do_endgame_new(&endgame_new_request(&attached.to_string()), none_held).unwrap();
                 do_endgame_prioritize(endgame, &ids).unwrap();
                 shortlist::do_free(shortlist).unwrap();
                 endgame
             },
             |handle, ms| {
-                let step = serde_json::json!({"ms":ms});
-                report(&do_endgame_step(handle, &step.to_string(), ticking, none_held).unwrap())
+                let step = endgame_step_request(&serde_json::json!({"ms":ms}).to_string());
+                report(&do_endgame_step(handle, &step, ticking, none_held).unwrap())
             },
         );
         assert_eq!(short["candidates"][0]["play"], report(PASS), "{short}");
@@ -10403,7 +10531,9 @@ mod tests {
             "rack": rack, "board": report(&late_board_of(rules, &tiles)), "lexicon": lexicon,
             "rules": rules, "scores": [0, 0], "turn": 0, "zero_turns": 0, "pass_turns": 0,
         });
-        let make = |req: &serde_json::Value| do_endgame_new(&req.to_string(), none_held);
+        let make = |req: &serde_json::Value| {
+            do_endgame_new(&endgame_new_request(&req.to_string()), none_held)
+        };
         assert!(make(&request).unwrap_err().starts_with("model:"));
         request["model"] = serde_json::json!("random_draws");
         assert!(make(&request).unwrap_err().starts_with("exchanges:"));
@@ -10519,7 +10649,13 @@ mod tests {
         for play in [&pass, place] {
             let request = serde_json::json!({"ms":0,"first_moves_ms":0,"priority":[play]});
             let changed = report(
-                &do_endgame_step(handle, &request.to_string(), ticking, held_bytes).unwrap(),
+                &do_endgame_step(
+                    handle,
+                    &endgame_step_request(&request.to_string()),
+                    ticking,
+                    held_bytes,
+                )
+                .unwrap(),
             );
             for old in candidates {
                 assert!(changed["candidates"].as_array().unwrap().contains(old));
@@ -10542,8 +10678,10 @@ mod tests {
         let (handle, answer) = first_timed_bag_move(
             || endgame_of("tiny-end-priority-bag", &rack, &others, no_cuts).unwrap(),
             |handle, ms| {
-                let request = serde_json::json!({"ms":ms,"priority":[pass]});
-                report(&do_endgame_step(handle, &request.to_string(), ticking, held_bytes).unwrap())
+                let request = endgame_step_request(
+                    &serde_json::json!({"ms":ms,"priority":[pass]}).to_string(),
+                );
+                report(&do_endgame_step(handle, &request, ticking, held_bytes).unwrap())
             },
         );
         assert_eq!(answer["candidates"][0]["play"], pass, "{answer}");
@@ -10590,7 +10728,7 @@ mod tests {
         let handle = endgame_of("tiny-end-refused-step", &rack, &others, "").unwrap();
         let refused = do_endgame_step(
             handle,
-            r#"{"ms":60000,"draws_range":[0,1]}"#,
+            &endgame_step_request(r#"{"ms":60000,"draws_range":[0,1]}"#),
             ticking,
             held_bytes,
         )
@@ -10641,7 +10779,13 @@ mod tests {
         )
         .unwrap();
         assert!(
-            do_endgame_step(bag, r#"{"ms":0,"first_moves_ms":1}"#, frozen, held_bytes).is_err()
+            do_endgame_step(
+                bag,
+                &endgame_step_request(r#"{"ms":0,"first_moves_ms":1}"#),
+                frozen,
+                held_bytes
+            )
+            .is_err()
         );
     }
 
@@ -10703,7 +10847,13 @@ mod tests {
         do_endgame_free(again).unwrap();
         do_endgame_free(handle).unwrap();
         for err in [
-            do_endgame_step(handle, r#"{"ms":1}"#, frozen, held_bytes).unwrap_err(),
+            do_endgame_step(
+                handle,
+                &endgame_step_request(r#"{"ms":1}"#),
+                frozen,
+                held_bytes,
+            )
+            .unwrap_err(),
             do_endgame_free(handle).unwrap_err(),
         ] {
             assert!(err.contains("freed"), "{err}");
@@ -10758,7 +10908,8 @@ mod tests {
             tiny_lexicon_for(&lexicon, jumbled);
             let board = late_board_of(rules, &racks);
             let build = format!(r#"{{"lexicon":"{lexicon}","rules":"{rules}","board":{board}"#);
-            let bytes = do_build_kbwg(&format!("{build}}}"), held_bytes).unwrap();
+            let bytes =
+                do_build_kbwg(&format!(r#"{build},"max_memory_mb":null}}"#), held_bytes).unwrap();
             let pruned_key = format!("{lexicon}-pruned");
             let graph = Kwg::from_reader::<kwg::Node24>(bytes.len(), |at, piece| {
                 piece.copy_from_slice(&bytes[at..at + piece.len()])
@@ -10770,9 +10921,9 @@ mod tests {
                 .insert(pruned_key.clone(), CachedKwg::new(graph).into());
             let new = |lexicon: &str, more: &str| {
                 do_endgame_new(
-                    &format!(
+                    &endgame_new_request(&format!(
                         r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
-                    ),
+                    )),
                     held_bytes,
                 )
                 .unwrap()
@@ -10789,9 +10940,9 @@ mod tests {
                 "{rules}"
             );
             let sim = |lexicon: &str, more: &str| {
-                let sim = do_sim_new(&format!(
+                let sim = do_sim_new(&sim_new_request(&format!(
                     r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2{more}}}"#
-                ))
+                )))
                 .unwrap();
                 do_sim_add(sim, &format!("[{PASS}]")).unwrap();
                 let answer = step(sim, r#"{"iterations":8,"prune":false}"#);
@@ -10821,9 +10972,9 @@ mod tests {
             tiny_lexicon_for(&lexicon, jumbled);
             let board = late_board_of(rules, &racks);
             let handle = do_endgame_new(
-                &format!(
+                &endgame_new_request(&format!(
                     r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
-                ),
+                )),
                 held_bytes,
             )
             .unwrap();
@@ -11144,7 +11295,9 @@ mod tests {
         assert_eq!(page["candidates"], serde_json::json!([]));
         assert_eq!(page["drawn"]["index"], n - 1);
         assert_eq!(page["drawn"]["draws"].as_array().unwrap().len(), 1);
-        let none = format!(r#"{{"ms":0,"draws_of":{{"action":"exchange","tiles":[{J}]}}}}"#);
+        let none = endgame_step_request(&format!(
+            r#"{{"ms":0,"draws_of":{{"action":"exchange","tiles":[{J}]}}}}"#
+        ));
         let refused = do_endgame_step(handle, &none, frozen, held_bytes).unwrap_err();
         assert!(
             refused.contains(r#"{"action":"exchange","tiles":[10]}"#),
@@ -11330,7 +11483,7 @@ mod tests {
             "{name}: {answer}"
         );
         let candidates = &with_draws(handle, &answer);
-        let past = format!(r#"{{"ms":0,"draws_of":{}}}"#, candidates.len());
+        let past = endgame_step_request(&format!(r#"{{"ms":0,"draws_of":{}}}"#, candidates.len()));
         assert!(
             do_endgame_step(handle, &past, frozen, held_bytes).is_err(),
             "{name}"
@@ -11350,8 +11503,8 @@ mod tests {
             serde_json::json!([]),
             "{name}"
         );
-        let alone = r#"{"ms":0,"draws_range":[0,1]}"#;
-        assert!(do_endgame_step(handle, alone, frozen, held_bytes).is_err());
+        let alone = endgame_step_request(r#"{"ms":0,"draws_range":[0,1]}"#);
+        assert!(do_endgame_step(handle, &alone, frozen, held_bytes).is_err());
         let brief = endgame_step(handle, r#"{"ms":0,"brief":true}"#);
         let mut state = answer.clone();
         for key in ["candidates", "draws", "tiles", "line"] {
@@ -11520,8 +11673,15 @@ mod tests {
         let mut nodes = 0;
         for step in 1.. {
             assert!(step <= 1000, "the steps did not end in a thousand");
-            let answer =
-                report(&do_endgame_step(handle, r#"{"ms":4}"#, ticking, held_bytes).unwrap());
+            let answer = report(
+                &do_endgame_step(
+                    handle,
+                    &endgame_step_request(r#"{"ms":4}"#),
+                    ticking,
+                    held_bytes,
+                )
+                .unwrap(),
+            );
             // every step searches more nodes, whether its answer is taken or not
             let now = answer["nodes"].as_u64().unwrap();
             assert!(now > nodes, "step {step}: {now} nodes after {nodes}");
@@ -11569,8 +11729,15 @@ mod tests {
             (valued, of)
         };
         for _ in 0..50 {
-            let answer =
-                report(&do_endgame_step(handle, r#"{"ms":4}"#, ticking, held_bytes).unwrap());
+            let answer = report(
+                &do_endgame_step(
+                    handle,
+                    &endgame_step_request(r#"{"ms":4}"#),
+                    ticking,
+                    held_bytes,
+                )
+                .unwrap(),
+            );
             assert_eq!(answer["exact"], false, "{answer}");
             counted(&answer);
         }
@@ -11687,8 +11854,15 @@ mod tests {
             for (cap, out) in [("", false), (r#","max_memory_mb":1"#, true)] {
                 let more = format!("{model}{cap}");
                 let handle = endgame_of("tiny-end-oom", rack, others, &more).unwrap();
-                let answer =
-                    report(&do_endgame_step(handle, r#"{"ms":60000}"#, frozen, over).unwrap());
+                let answer = report(
+                    &do_endgame_step(
+                        handle,
+                        &endgame_step_request(r#"{"ms":60000}"#),
+                        frozen,
+                        over,
+                    )
+                    .unwrap(),
+                );
                 let short = answer["exact"] == false;
                 assert_eq!(answer["out_of_memory"], out && short, "{more}: {answer}");
                 do_endgame_free(handle).unwrap();
@@ -11716,10 +11890,10 @@ mod tests {
         for (rack, others, model) in cases {
             let racks = rack.iter().chain(others).copied().collect::<Vec<_>>();
             let req = |more: &str| {
-                format!(
+                endgame_new_request(&format!(
                     r#"{{"rack":{rack:?},"board":{},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{model}{more}}}"#,
                     late_board(&racks)
-                )
+                ))
             };
             let free = do_endgame_new(&req(""), held_bytes).unwrap();
             let free_answer = endgame_step(free, r#"{"ms":60000}"#);
@@ -11740,8 +11914,15 @@ mod tests {
                 );
                 assert_eq!(graph, on_lexicon, "{model} {held}");
                 FAKE_HELD.with(|fake| fake.set(0));
-                let capped_answer =
-                    report(&do_endgame_step(capped, r#"{"ms":60000}"#, frozen, fake_held).unwrap());
+                let capped_answer = report(
+                    &do_endgame_step(
+                        capped,
+                        &endgame_step_request(r#"{"ms":60000}"#),
+                        frozen,
+                        fake_held,
+                    )
+                    .unwrap(),
+                );
                 assert_eq!(capped_answer, free_answer, "{model} {held}");
                 do_endgame_free(capped).unwrap();
             }
@@ -11773,7 +11954,15 @@ mod tests {
         let handle = endgame_of(lexicon, &rack, &others, &capped).unwrap();
         FAKE_HELD.with(|held| held.set((1 << 20) - 1));
         let step = |held: fn() -> usize| {
-            report(&do_endgame_step(handle, r#"{"ms":60000}"#, frozen, held).unwrap())
+            report(
+                &do_endgame_step(
+                    handle,
+                    &endgame_step_request(r#"{"ms":60000}"#),
+                    frozen,
+                    held,
+                )
+                .unwrap(),
+            )
         };
         let refused = step(fake_held);
         assert_eq!(refused["out_of_memory"], true, "{refused}");
@@ -11872,9 +12061,9 @@ mod tests {
         let endgame_on = |board: &str, others: &[u8], more: &str| {
             let _ = others;
             do_endgame_new(
-                &format!(
+                &endgame_new_request(&format!(
                     r#"{{"rack":[{D}],"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
-                ),
+                )),
                 none_held,
             )
             .unwrap()
@@ -11959,9 +12148,9 @@ mod tests {
     fn endgame_on(lexicon: &str, rack: &[u8], board: &str, more: &str) -> u32 {
         tiny_lexicon(lexicon);
         do_endgame_new(
-            &format!(
+            &endgame_new_request(&format!(
                 r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
-            ),
+            )),
             none_held,
         )
         .unwrap()
@@ -12188,15 +12377,23 @@ mod tests {
             assert_eq!(err, wanted);
         }
         let none = endgame_of("tiny-end-refuse", &[S], &[A, T], r#","max_memory_mb":0"#).unwrap();
-        let answer = report(&do_endgame_step(none, r#"{"ms":60000}"#, frozen, held_bytes).unwrap());
+        let answer = report(
+            &do_endgame_step(
+                none,
+                &endgame_step_request(r#"{"ms":60000}"#),
+                frozen,
+                held_bytes,
+            )
+            .unwrap(),
+        );
         assert_eq!(answer["out_of_memory"], true, "{answer}");
         do_endgame_free(none).unwrap();
         tiny_lexicon("tiny-end-refuse");
         let board = late_board(&[A, T, E]);
         let err = do_endgame_new(
-            &format!(
+            &endgame_new_request(&format!(
                 r#"{{"rack":[],"board":{board},"lexicon":"tiny-end-refuse","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
-            ),
+            )),
             held_bytes,
         )
         .unwrap_err();
@@ -12208,14 +12405,20 @@ mod tests {
                 r#"{{"rack":[{S}],"board":{board},"lexicon":"tiny-end-refuse","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
             )
             .replace(&format!(r#","{field}":0"#), "");
-            let err = do_endgame_new(&req, held_bytes).unwrap_err();
+            let err = do_endgame_new(&endgame_new_request(&req), held_bytes).unwrap_err();
             assert!(err.contains(&format!("missing field `{field}`")), "{err}");
         }
         let handle = endgame_of("tiny-end-refuse", &[S], &[A, T], "").unwrap();
-        let untimed = report(&do_endgame_step(handle, "{}", frozen, held_bytes).unwrap());
+        let untimed = endgame_step(handle, "{}");
         assert_eq!(untimed["exact"], true);
         assert_eq!(
-            do_endgame_step(handle, r#"{"ms":-1}"#, frozen, held_bytes).unwrap_err(),
+            do_endgame_step(
+                handle,
+                &endgame_step_request(r#"{"ms":-1}"#),
+                frozen,
+                held_bytes
+            )
+            .unwrap_err(),
             "ms: -1 is not a time to run"
         );
         do_endgame_free(handle).unwrap();
@@ -12276,11 +12479,11 @@ mod tests {
     // a threats answer to a request on threats_board, parsed
     fn threats_of(unseen: &[u8], rack: &[u8], more: &str) -> serde_json::Value {
         tiny_lexicon("tiny-threats");
-        let req = format!(
+        let req = threats_request(&format!(
             r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"{more}}}"#,
             serde_json::to_string(rack).unwrap(),
             threats_board(unseen, rack),
-        );
+        ));
         serde_json::from_str(&do_threats(&req, || 0.0).unwrap()).unwrap()
     }
 
@@ -12413,12 +12616,15 @@ mod tests {
             assert_near(&square["chance"], 55.0 / 56.0);
         }
         // the same leaves as leaves
-        let leaves = kept.replace("kept", "leaves");
-        let again = threats_of(
-            &[S, S, B, D, F, G, H, I, J],
-            &[0, 0, I, I, I, I, I],
-            &leaves,
-        );
+        let rack = [0, 0, I, I, I, I, I];
+        let mut request = report(&threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"{kept}}}"#,
+            serde_json::to_string(&rack).unwrap(),
+            threats_board(&[S, S, B, D, F, G, H, I, J], &rack),
+        )));
+        let held = request.as_object_mut().unwrap().remove("kept").unwrap();
+        request["leaves"] = held;
+        let again = report(&do_threats(&request.to_string(), || 0.0).unwrap());
         assert_eq!(again, answer);
     }
 
@@ -12466,10 +12672,10 @@ mod tests {
         }
         let board = threats_board(&unseen, &rack);
         let req = |rack: &str| {
-            format!(
+            threats_request(&format!(
                 r#"{{"rack":{rack},"board":{board},"lexicon":"tiny-threats","rules":"CrosswordGame","unseen":{}}}"#,
                 serde_json::to_string(&counts).unwrap(),
-            )
+            ))
         };
         let found = do_threats(&req("[]"), || 0.0).unwrap();
         assert_eq!(
@@ -12495,11 +12701,11 @@ mod tests {
         let unseen = [S, S, B, D, F, G, H, I, J];
         let rack = [0, 0, I, I, I, I, I];
         tiny_lexicon("tiny-threats");
-        let req = format!(
+        let req = threats_request(&format!(
             r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":0,"seed":7}}"#,
             serde_json::to_string(&rack).unwrap(),
             threats_board(&unseen, &rack),
-        );
+        ));
         let ask = || {
             let clock = std::cell::Cell::new(0.0);
             let now = || {
@@ -12539,12 +12745,12 @@ mod tests {
         let (rack, others) = ([S, E, A, T], [A, T, E]);
         let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
         let inference = report(
-            &do_infer(&format!(
+            &do_infer(&infer_request(&format!(
                 r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer-late","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":{}}}"#,
                 late_board(&racks),
                 infer::FUZZ,
                 u32::MAX
-            ))
+            )))
             .unwrap(),
         );
         assert_eq!(inference["count"], 0);
@@ -12579,11 +12785,11 @@ mod tests {
         let unseen = [S, S, B, D, F, G, H, I, J];
         let rack = [0, 0, I, I, I, I, I];
         tiny_lexicon("tiny-threats");
-        let req = format!(
+        let req = threats_request(&format!(
             r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","seed":7}}"#,
             serde_json::to_string(&rack).unwrap(),
             threats_board(&unseen, &rack),
-        );
+        ));
         let clock = std::cell::Cell::new(0.0);
         let now = || {
             let time = clock.get();
@@ -12592,7 +12798,9 @@ mod tests {
         };
         let handle = do_threats_new(&req).unwrap();
         let step = |ms: &str| {
-            let answer = do_threats_step(handle, &format!(r#"{{{ms}}}"#), now).unwrap();
+            let answer =
+                do_threats_step(handle, &threats_step_request(&format!(r#"{{{ms}}}"#)), now)
+                    .unwrap();
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
         while step(r#""ms":1"#)["walked"] != 1.0 {}
@@ -12619,7 +12827,10 @@ mod tests {
         assert_eq!(do_threats_free(handle), Ok(()));
         let gone = format!("threats {handle}: none such, or freed");
         assert_eq!(do_threats_free(handle), Err(gone.clone()));
-        assert_eq!(do_threats_step(handle, "{}", now), Err(gone));
+        assert_eq!(
+            do_threats_step(handle, &threats_step_request("{}"), now),
+            Err(gone)
+        );
     }
 
     // a step of no time weighs nothing: before any weighing every chance is 0.
@@ -12631,14 +12842,19 @@ mod tests {
         let unseen = [S, S, B, D, F, G, H, I, J];
         let rack = [0, 0, I, I, I, I, I];
         tiny_lexicon("tiny-threats");
-        let req = format!(
+        let req = threats_request(&format!(
             r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"}}"#,
             serde_json::to_string(&rack).unwrap(),
             threats_board(&unseen, &rack),
-        );
+        ));
         let handle = do_threats_new(&req).unwrap();
         let step = |more: &str| {
-            let answer = do_threats_step(handle, &format!("{{{more}}}"), || 0.0).unwrap();
+            let answer = do_threats_step(
+                handle,
+                &threats_step_request(&format!("{{{more}}}")),
+                || 0.0,
+            )
+            .unwrap();
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
         let none = step(r#""ms":0"#);
@@ -12664,7 +12880,12 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            do_threats_step(handle, r#"{"ms":0,"square":[15,0]}"#, || 0.0).unwrap_err(),
+            do_threats_step(
+                handle,
+                &threats_step_request(r#"{"ms":0,"square":[15,0]}"#),
+                || 0.0
+            )
+            .unwrap_err(),
             "square: [15, 0] is off the board"
         );
         do_threats_free(handle).unwrap();
@@ -12743,11 +12964,11 @@ mod tests {
         for tile in [A, C, E, S, T] {
             unseen[tile as usize] = 3;
         }
-        format!(
+        threats_request(&format!(
             r#"{{"rack":[],"board":{},"lexicon":"alloc-threats","rules":"CrosswordGame","unseen":{}}}"#,
             cat_board(),
             serde_json::to_string(&unseen).unwrap(),
-        )
+        ))
     }
 
     #[test]
@@ -12771,11 +12992,11 @@ mod tests {
             .into();
         let mut unseen = [0u8; 27];
         unseen[A as usize] = 1;
-        let req = format!(
+        let req = threats_request(&format!(
             r#"{{"board":{},"lexicon":"alloc-threats-setup","rules":"CrosswordGame","unseen":{},"seed":1}}"#,
             cat_board(),
             serde_json::to_string(&unseen).unwrap(),
-        );
+        ));
         let mut room = ThreatsRoom {
             move_generator: Some(rules.own_generator().unwrap()),
             ..ThreatsRoom::default()
@@ -12809,13 +13030,20 @@ mod tests {
     fn a_threats_walk_refused_its_growth_answers_out_of_memory() {
         let req = many_threats();
         let step = |handle: u32, more: &str| {
-            let answer = do_threats_step(handle, &format!("{{{more}}}"), || 0.0).unwrap();
+            let answer = do_threats_step(
+                handle,
+                &threats_step_request(&format!("{{{more}}}")),
+                || 0.0,
+            )
+            .unwrap();
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
         // a refused step's answer is read once the count is back
-        let raw = |handle: u32, more: &str| {
-            do_threats_step(handle, &format!("{{{more}}}"), || 0.0).unwrap()
-        };
+        let raw = |handle: u32, request: &str| do_threats_step(handle, request, || 0.0).unwrap();
+        let (one, all) = (
+            threats_step_request(r#"{"count":1}"#),
+            threats_step_request("{}"),
+        );
         let read = |answer: String| serde_json::from_str::<serde_json::Value>(&answer).unwrap();
         let whole = do_threats_new(&req).unwrap();
         let walked = step(whole, r#""count":1"#);
@@ -12826,7 +13054,7 @@ mod tests {
         let mut from = 1 << 30;
         let (short, refused) = loop {
             let short = do_threats_new(&req).unwrap();
-            let refused = read(refusing_from(from, || raw(short, r#""count":1"#)));
+            let refused = read(refusing_from(from, || raw(short, &one)));
             if refused["out_of_memory"] == true {
                 break (short, refused);
             }
@@ -12843,7 +13071,7 @@ mod tests {
         let count = listed["count"].as_u64().unwrap();
         assert_eq!(listed["plays"].as_array().unwrap().len() as u64, count);
         let bytes = listed.to_string().len() / 2;
-        let refused = read(refusing_from(bytes, || raw(whole, "")));
+        let refused = read(refusing_from(bytes, || raw(whole, &all)));
         assert_eq!(refused["out_of_memory"], true);
         assert!(refused["plays"].as_array().unwrap().is_empty());
         assert_eq!(refused["squares"], listed["squares"]);
@@ -12897,7 +13125,7 @@ mod tests {
         let step = |iterations: usize| {
             let answer = do_sim_step(
                 sim,
-                &format!(r#"{{"iterations":{iterations},"prune":false}}"#),
+                &sim_step_request(&format!(r#"{{"iterations":{iterations},"prune":false}}"#)),
                 || 0.0,
             );
             serde_json::from_str::<serde_json::Value>(&answer.unwrap()).unwrap()
@@ -12916,9 +13144,10 @@ mod tests {
         }
         let (len, capacity) = held();
         let before = step(0);
+        let one = sim_step_request(r#"{"iterations":1,"prune":false}"#);
         // read once the count is back
         let refused = refusing_from((capacity + 1) * std::mem::size_of::<f64>(), || {
-            do_sim_step(sim, r#"{"iterations":1,"prune":false}"#, || 0.0)
+            do_sim_step(sim, &one, || 0.0)
         });
         let refused = serde_json::from_str::<serde_json::Value>(&refused.unwrap()).unwrap();
         assert_eq!(refused["out_of_memory"], true);
@@ -12941,7 +13170,7 @@ mod tests {
             many_lexicon(lexicon, jumbled);
             let ask = || {
                 let req = serde_json::from_str::<AnalyzeRequest>(&format!(
-                    r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{},"count":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}"}}"#,
+                    r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{},"count":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","exchanges":0}}"#,
                     cat_board(),
                     usize::MAX,
                 ))
@@ -13003,7 +13232,8 @@ mod tests {
         let kwg = CACHED_KWG.read().unwrap()[lexicon].clone();
         let analyzed = report(
             &do_analyze(
-                serde_json::from_str(&format!(r#"{{{position},"count":3}}"#)).unwrap(),
+                serde_json::from_str(&format!(r#"{{{position},"count":3,"exchanges":0}}"#))
+                    .unwrap(),
                 &kwg,
             )
             .unwrap(),
@@ -13107,5 +13337,162 @@ mod tests {
         );
         assert_eq!(keys_of(&solved["line"][0]), ["play", "value"]);
         do_endgame_free(endgame).unwrap();
+    }
+
+    // a request of every field, none missing as read, and each left out in
+    // turn refused, the refusal giving its name
+    fn refuses_each_left_out(all: serde_json::Value, read: impl Fn(&str) -> Result<(), String>) {
+        if let Err(err) = read(&all.to_string()) {
+            assert!(!err.contains("missing field"), "{err}");
+        }
+        for field in keys_of(&all) {
+            let mut fewer = all.clone();
+            fewer.as_object_mut().unwrap().remove(&field);
+            let err = read(&fewer.to_string()).unwrap_err();
+            assert!(
+                err.contains(&format!("missing field `{field}`")),
+                "{field}: {err}"
+            );
+        }
+    }
+
+    fn read_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<(), String> {
+        serde_json::from_str::<T>(text)
+            .map(drop)
+            .map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn analyze_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({
+                "rack": [], "board": [], "count": 1, "lexicon": "x", "leave": "y",
+                "rules": "z", "exchanges": 0,
+            }),
+            read_as::<AnalyzeRequest>,
+        );
+    }
+
+    #[test]
+    fn play_score_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({
+                "rack": [], "board": [], "lexicon": "x", "leave": "y", "rules": "z",
+                "plays": [],
+            }),
+            read_as::<ScoreRequest>,
+        );
+    }
+
+    #[test]
+    fn hooks_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({"board": [], "lexicon": "x", "rules": "z"}),
+            read_as::<HooksRequest>,
+        );
+    }
+
+    #[test]
+    fn infer_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&infer_request(&format!(
+                r#"{{"rack":[],"board":[],"lexicon":"x","leave":"y","rules":"z","play":{PASS},"fuzz":1}}"#
+            ))),
+            read_as::<InferRequest>,
+        );
+    }
+
+    #[test]
+    fn prune_pays_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({"rules": "z", "board": [], "uses": 1}),
+            read_as::<PrunePaysRequest>,
+        );
+    }
+
+    #[test]
+    fn sim_new_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&sim_new_request(
+                r#"{"rack":[],"board":[],"lexicon":"x","leave":"y","rules":"z","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null}"#,
+            )),
+            read_as::<SimNewRequest>,
+        );
+    }
+
+    #[test]
+    fn sim_plays_refuse_each_field_left_out() {
+        refuses_each_left_out(report(CATS), read_as::<SimPlay>);
+        refuses_each_left_out(report(PASS), read_as::<SimPlay>);
+    }
+
+    #[test]
+    fn weighted_leaves_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({"tiles": [E], "weight": 1}),
+            read_as::<WeightedLeave>,
+        );
+    }
+
+    #[test]
+    fn sim_step_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&sim_step_request(r#"{"prune":false}"#)),
+            read_as::<SimStepRequest>,
+        );
+    }
+
+    #[test]
+    fn threats_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&threats_request(
+                r#"{"board":[],"lexicon":"x","rules":"z"}"#,
+            )),
+            read_as::<ThreatsRequest>,
+        );
+    }
+
+    #[test]
+    fn threats_step_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&threats_step_request("{}")),
+            read_as::<ThreatsStepRequest>,
+        );
+    }
+
+    #[test]
+    fn endgame_new_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&endgame_new_request(
+                r#"{"rack":[],"board":[],"lexicon":"x","rules":"z","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}"#,
+            )),
+            read_as::<EndgameNewRequest>,
+        );
+    }
+
+    #[test]
+    fn endgame_step_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&endgame_step_request("{}")),
+            read_as::<EndgameStepRequest>,
+        );
+    }
+
+    #[test]
+    fn build_kbwg_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({
+                "lexicon": "x", "rules": "z", "board": [], "max_memory_mb": null,
+            }),
+            read_as::<BuildKbwgRequest>,
+        );
+    }
+
+    #[test]
+    fn shortlist_new_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            serde_json::json!({"rack": [], "board": [], "lexicon": "x", "rules": "z"}),
+            |text| shortlist::do_new(text).map(drop),
+        );
     }
 }

@@ -38,17 +38,16 @@ A call that cannot do what it is asked throws a JavaScript string saying why;
 it is not an Error object. Many messages start with the request field at fault
 and end with what was found, as in "turn: must be >= 0 and < 2, found 3".
 
-A request that is not JSON, lacks a required field, or gives a field a value of
-the wrong type is refused with the JSON reader's message, which says what is
-wrong, naming the field only when it is missing, and gives the line and column
-where the text failed. A whole number must be whole and within its field's
-range.
+A request that is not JSON, leaves a field out, or gives a field a value of the
+wrong type is refused with the JSON reader's message, which says what is wrong,
+with the field's name when it is left out, and gives the line and column where
+the text failed. A whole number must be whole and within its field's range.
 
-A request field a call does not read is ignored, so a play from an answer may
-be passed back with fields the request does not take. An optional field may be
-left out. A field whose type is given as "or null" takes null too, and for an
-optional field null is the same as leaving it out, unless the field says what
-null means; other fields refuse null.
+A request gives every field its call takes: none may be left out, but in
+sim_set's request, whose fields may each be left out ("Sims" below). A field
+whose type is given as "or null" takes null too, and says what null means;
+other fields refuse null. A request field a call does not read is ignored, so a
+play from an answer may be passed back with fields the request does not take.
 
 These messages are the ones a page may want to tell apart:
 
@@ -247,16 +246,17 @@ out, the score and twice the points of the opponent's tiles.
 SIM PLAYS
 
 infer and the sim calls take a play as a sim play: a play as above whose score
-may be left out and is counted again, and whose placement may give two more
-fields:
+is not read, as it is counted again, and whose placement gives two more fields:
 
-  bonus: whole number, optional (0 if left out). Points added to the play's
-    score, as a challenge's bonus.
-  challenged_off: true or false, optional (false if left out). The play was
-    challenged off the board: it scores nothing, its tiles go back on the rack,
-    and its turn counts as a scoreless one, or as a pass where the rules say.
+  bonus: whole number, required. Points added to the play's score, as a
+    challenge's bonus; 0 for none.
+  challenged_off: true or false, required. The play was challenged off the
+    board: it scores nothing, its tiles go back on the rack, and its turn
+    counts as a scoreless one, or as a pass where the rules say. With false,
+    the play stands.
 
-A play an answer gives may be passed as a sim play as it is.
+A placement an answer gives is passed as a sim play with these two fields
+added; an exchange as it is.
 
 
 WEIGHTED LEAVES
@@ -271,24 +271,25 @@ Both fields are required: tiles is a rack, and weight a number.
 WHAT THE OPPONENT HOLDS
 
 sim_new, sim_set, threats, and threats_new take what the opponent holds in
-three fields. kept and inferred are never both given; known with either keeps
+three fields. kept and inferred never both give leaves; known with either keeps
 only the leaves, or an inference's racks, holding the known tiles, or the known
 tiles alone when none of weight above 0 does. The opponent is the player after
 the one to move, in a game of any number of seats.
 
-  known: rack, optional ([] if left out). Tiles the opponent is known to hold.
-  kept: array of weighted leaves, optional ([] if left out). Leaves the
-    opponent may have kept, each as likely as its weight: the opponent's rack
-    holds one of them, and the rest of the rack is dealt. Each weight is 0 or
-    more, and they sum to a finite number above 0. A leave of weight 0 is never
-    on the rack.
-  inferred: inference handle or null, optional. The leaves of that inference,
+  known: rack, required. Tiles the opponent is known to hold; [] for none.
+  kept: array of weighted leaves, required. Leaves the opponent may have kept,
+    each as likely as its weight: the opponent's rack holds one of them, and
+    the rest of the rack is dealt; [] for none. Each weight is 0 or more, and
+    they sum to a finite number above 0. A leave of weight 0 is never on the
+    rack.
+  inferred: inference handle or null, required. The leaves of that inference,
     taken as kept; for an inference that holds racks ("Inferring a leave"
     below), the opponent's rack is one of those racks, whole, each as likely
-    as its weight.
+    as its weight; null for none.
 
 The rest of the opponent's rack is dealt from the tiles unseen; with none of
-the three given, all of it is, and with an inference's racks none of it is.
+the three giving tiles or leaves, all of it is, and with an inference's racks
+none of it is.
 Each leave must fit the opponent's rack and be among the tiles unseen. A leave
 or a list that does not is refused, the message naming it, as in:
 kept[2]: weight must be 0 or more. An inference's racks must be of these same
@@ -384,8 +385,8 @@ that board. The request:
 
   lexicon, rules: strings, required.
   board: board, required.
-  max_memory_mb: whole number or null, optional. A cap on memory while the
-    graph is made (MEMORY above).
+  max_memory_mb: whole number or null, required. A cap on memory while the
+    graph is made ("Memory" above); null for none.
 
 Under a cap, a graph that does not fit throws out_of_memory. Load the bytes
 with precache_kbwg and name them in sim_new or endgame_new with pruned true;
@@ -401,9 +402,9 @@ as a JSON array of valued plays. The request:
   board: board, required.
   count: whole number, required. The most plays to list; 0 lists none.
   lexicon, leave, rules: strings, required.
-  exchanges: whole number from 0 to 32767, optional (0 if left out). How many
-    times the player to move has exchanged; rules that limit exchanges offer
-    none past the limit.
+  exchanges: whole number from 0 to 32767, required. How many times the player
+    to move has exchanged, 0 for none; rules that limit exchanges offer none
+    past the limit.
 
 A play's equity is its static equity (STATIC EQUITY above). The bag is read
 from the board: it is the tiles not on the board less a full rack for each
@@ -494,11 +495,10 @@ new inference's handle. The request:
     by more: past the least that any such rack's best play beats the move by,
     each fuzz points more divides the rack's weight by e. At 0, only the racks
     whose best play beats the move by that least are kept.
-  list: whole number, optional (0 if left out). How many of the likeliest
-    leaves to list.
-  weigh_passes: true or false, optional (false if left out). A pass weighs
-    the racks too, as a placement or an exchange does; without it a pass
-    infers no leaves.
+  list: whole number, required. How many of the likeliest leaves to list;
+    0 lists none.
+  weigh_passes: true or false, required. A pass weighs the racks too, as a
+    placement or an exchange does; with false a pass infers no leaves.
 
 The answer:
 
@@ -586,22 +586,22 @@ and threats_new:
 
   board: board, required. The board as the opponent will find it.
   lexicon, rules: strings, required.
-  rack: rack, optional ([] if left out), 7 tiles at most. The rack of the
-    player asking, whose tiles the opponent cannot hold.
-  unseen: array of whole numbers or null, optional. The tiles unseen as a count
+  rack: rack, required, 7 tiles at most. The rack of the player asking, whose
+    tiles the opponent cannot hold; [] with unseen.
+  unseen: array of whole numbers or null, required. The tiles unseen as a count
     of each tile in tile order, the blank first, one count for each tile of the
-    alphabet; in place of rack, never with it.
+    alphabet; in place of rack, never with it; null to read them from rack.
   known, kept, inferred: what the opponent holds (WHAT THE OPPONENT HOLDS
     above); kept may also be named leaves.
-  count: whole number or null, optional. How many of the best plays to list;
-    all of them if left out.
-  ms: number, 0 or more, or null, optional. A time to run, in milliseconds, the
-    listing of the plays included; no limit if left out. threats_new does not
-    read it.
-  seed: whole number from 0 to 2^64 - 1, or null, optional. The seed of the
-    racks drawn when the time runs out; a random one if left out.
-  square: [row, col] or null, optional. List only the plays that place a tile
-    on that square. A square off the board is refused.
+  count: whole number or null, required. How many of the best plays to list;
+    all of them if null.
+  ms: number, 0 or more, or null, required. A time to run, in milliseconds, the
+    listing of the plays included; no limit if null. threats_new does not read
+    it.
+  seed: whole number from 0 to 2^64 - 1, or null, required. The seed of the
+    racks drawn when the time runs out; a random one if null.
+  square: [row, col] or null, required. List only the plays that place a tile
+    on that square; null for every play. A square off the board is refused.
 
 The opponent's rack is 7 tiles, or all the tiles unseen when fewer. The tiles
 the asking player would draw stay unseen, so a board with the asking player's
@@ -650,13 +650,13 @@ Once the listing of the plays has run out of memory, later steps list no more.
 
 The request of threats_step:
 
-  ms: number, 0 or more, or null, optional. The time to run, in milliseconds.
-    Left out, the step lists every play and counts every rack, and its answer
-    is exact. 0 weighs nothing more and answers from what was weighed.
-  count: whole number or null, optional. How many of the best plays to list in
-    this answer; threats_new's count if left out.
-  square: [row, col] or null, optional. List only the plays that place a tile
-    on that square, in this answer.
+  ms: number, 0 or more, or null, required. The time to run, in milliseconds.
+    Null, the step lists every play and counts every rack, and its answer is
+    exact. 0 weighs nothing more and answers from what was weighed.
+  count: whole number or null, required. How many of the best plays to list in
+    this answer; threats_new's count if null.
+  square: [row, col] or null, required. List only the plays that place a tile
+    on that square, in this answer; null for every play.
 
 A step first lists the plays not yet listed, within its time. Once every play
 is listed, it counts racks exactly for the first half of its time and draws
@@ -686,10 +686,10 @@ when a word it makes is not in the lexicon, when its word holds -128, or when
 it exchanges more tiles than the bag holds, the bag being the tiles unseen less
 a full rack for each other player. A refused play refuses the whole call, which
 then adds none, the message naming it, as in plays[0]: play makes an invalid
-word. A placement's score is counted again from the board, a bonus or a
-challenge left out. A play is held as the scorer writes it, so a play given
-again, or written another way, answers the id it has. Ids count from 0 in the
-order the plays were first added, and never change.
+word. A placement's score is counted again from the board, its bonus and
+challenged_off not read. A play is held as the scorer writes it, so a play
+given again, or written another way, answers the id it has. Ids count from 0
+in the order the plays were first added, and never change.
 
 shortlist_plays(handle) answers a JSON array of the shortlist's plays in id
 order, each a play as the scorer writes it, with its score. shortlist_new,
@@ -725,22 +725,23 @@ of sim_new:
     after its candidate; null plays every ply to the game's end.
   known, kept, inferred: what the opponent holds (WHAT THE OPPONENT HOLDS
     above).
-  opponents_pass: true or false, optional (false if left out). Every player but
-    the one to move passes on each of its turns in a rollout.
-  seed: whole number from 0 to 2^64 - 1, or null, optional. The seed the
-    rollouts' draws come from; a random one if left out.
-  part, parts: whole numbers, optional (0 and 1 if left out). For a sim run in
-    parts, which part of how many this is; part is below parts.
-  max_memory_mb: whole number or null, optional. A cap on memory while the sim
-    runs (MEMORY above).
-  pruned: true or false, optional (false if left out). The lexicon is already
-    this board's pruned graph (build_kbwg), taken as it is.
-  shortlist: shortlist handle or null, optional. A shortlist of this position,
+  opponents_pass: true or false, required. Every player but the one to move
+    passes on each of its turns in a rollout; with false, they play.
+  seed: whole number from 0 to 2^64 - 1, or null, required. The seed the
+    rollouts' draws come from; a random one if null.
+  part, parts: whole numbers, required. For a sim run in parts, which part of
+    how many this is; part is below parts; 0 and 1 for a sim run whole.
+  max_memory_mb: whole number or null, required. A cap on memory while the sim
+    runs ("Memory" above); null for none.
+  pruned: true or false, required. The lexicon is already this board's pruned
+    graph (build_kbwg), taken as it is; with false, the sim makes that graph
+    itself ("Pruned lexicons" above).
+  shortlist: shortlist handle or null, required. A shortlist of this position,
     whose plays sim_add_ids and the other id calls below then name by id: of
     the same board and rules name, of the same lexicon as loaded when the
     shortlist was made (a name loaded again holds another), and of a rack of
-    the same tiles. A shortlist of another position is refused with "shortlist
-    1: position, rules, or lexicon differ".
+    the same tiles; null for none. A shortlist of another position is refused
+    with "shortlist 1: position, rules, or lexicon differ".
 
 The player to move holds rack. The opponent is dealt a full rack from the tiles
 unseen, or all of them when fewer, and the bag holds the rest.
@@ -766,28 +767,29 @@ lexicon itself.
 sim_step(handle, request) runs a sim for a count of iterations, a time, or
 both, and answers how its candidates stand. The request:
 
-  iterations: whole number or null, optional. The most iterations to run; 0
-    runs none and answers the sim as it is.
-  ms: number, 0 or more, or null, optional. The most milliseconds to run, the
-    clock read before each iteration. With both it stops at whichever ends
-    first; with neither it runs none and answers the sim as it is.
+  iterations: whole number or null, required. The most iterations to run; 0
+    runs none and answers the sim as it is; null for no count.
+  ms: number, 0 or more, or null, required. The most milliseconds to run, the
+    clock read before each iteration; null for no time. With both it stops at
+    whichever ends first; with neither it runs none and answers the sim as it
+    is.
   prune: true or false, required. Whether the step prunes.
-  prune_every: whole number, 1 or more, or null; required to prune. The step
-    prunes every prune_every of the sim's iterations.
-  prune_z: number or null; required to prune. How many standard errors, split
-    over the candidates still running, a candidate must be behind the leader to
-    be pruned.
-  prune_decided: number from 0 to 1, or null; required to prune. A chance to
-    win within prune_decided of 1 or of 0 has its game won or lost.
-  against: sim play or null, optional. A candidate of the sim to compare each
-    candidate with.
-  against_id: whole number or null, optional. The id of a candidate to compare
-    each candidate with, in place of against and never with it. An id no
-    candidate of the sim has is refused.
-  compact: true or false, optional (false if left out). Each candidate named by
-    id gives its id and its static equity in place of its play.
-  max_memory_mb: whole number or null, optional. The sim's cap from this step
-    on, in place of the one before; left out or null, the cap stays as it was.
+  prune_every: whole number, 1 or more, or null, required; not null to prune.
+    The step prunes every prune_every of the sim's iterations.
+  prune_z: number or null, required; not null to prune. How many standard
+    errors, split over the candidates still running, a candidate must be behind
+    the leader to be pruned.
+  prune_decided: number from 0 to 1, or null, required; not null to prune. A
+    chance to win within prune_decided of 1 or of 0 has its game won or lost.
+  against: sim play or null, required. A candidate of the sim to compare each
+    candidate with; null for none.
+  against_id: whole number or null, required. The id of a candidate to compare
+    each candidate with, in place of against and never with it; null for none.
+    An id no candidate of the sim has is refused.
+  compact: true or false, required. Each candidate named by id gives its id and
+    its static equity in place of its play; with false, each gives its play.
+  max_memory_mb: whole number or null, required. The sim's cap from this step
+    on, in place of the one before; null, the cap stays as it was.
 
 When the step prunes, each running candidate behind the leader is pruned: it is
 no longer rolled out, and its rollouts stay. The leader is, of the running
@@ -922,55 +924,57 @@ that rack (known, below) always on it. The request:
   turn: whole number, required. The seat to move: 0 or 1.
   zero_turns, pass_turns: whole numbers from 0 to 65535, required. The
     scoreless turns and the passes in a row so far.
-  max_memory_mb: whole number or null, optional. A cap on memory while the
-    endgame solves (MEMORY above). Without one, the solver's table grows until
+  max_memory_mb: whole number or null, required. A cap on memory while the
+    endgame solves ("Memory" above). With null, the solver's table grows until
     the browser refuses it more.
-  reserve_mb: whole number or null, optional. The MiB of the solver's table
-    made at the first step; left out or 0, the table grows from its smallest.
+  reserve_mb: whole number or null, required. The MiB of the solver's table
+    made at the first step; null or 0, the table grows from its smallest.
     Under a cap it is at most half the cap, and at most half the room the cap
     leaves at the first step. It is not read when warm_from brings a table.
-  pruned: true or false, optional (false if left out). The lexicon is already
-    this board's pruned graph (build_kbwg), taken as it is.
-  model: string or null; read while the bag holds a tile, and required as
-    below. What each player knows once the first move is made: "info_sets",
-    each player to move choosing blind over what it cannot see until the bag
-    empties; or "random_draws", the first move alone blind, both racks then
-    known, and each draw weighed over the tiles it may bring.
-  exchanges: array of 2 whole numbers, each 0 or more, or null; read while the
-    bag holds a tile, and required as below. The exchanges each seat has made,
-    seat 0 first.
-  known: rack, optional ([] if left out); read while the bag holds a tile.
-    Tiles the opponent is known to hold.
-  warm_from: endgame handle or null, optional. A live endgame of the same rules
+  pruned: true or false, required. The lexicon is already this board's pruned
+    graph (build_kbwg), taken as it is; with false, the endgame makes that
+    graph itself ("Pruned lexicons" above).
+  model: string or null, required; read while the bag holds a tile, and not
+    null where below says so. What each player knows once the first move is
+    made: "info_sets", each player to move choosing blind over what it cannot
+    see until the bag empties; or "random_draws", the first move alone blind,
+    both racks then known, and each draw weighed over the tiles it may bring.
+  exchanges: array of 2 whole numbers, each 0 or more, or null, required; read
+    while the bag holds a tile, and not null where below says so. The exchanges
+    each seat has made, seat 0 first.
+  known: rack, required; read while the bag holds a tile. Tiles the opponent
+    is known to hold; [] for none.
+  warm_from: endgame handle or null, required. A live endgame of the same rules
     and lexicon names, whose solver table this one takes; that endgame's later
-    steps start with an empty table. The bag may hold tiles in either.
-  part: [k, n] or null, optional; not read with an empty bag. Part k of n: the
+    steps start with an empty table; null for none. The bag may hold tiles in
+    either.
+  part: [k, n] or null, required; not read with an empty bag. Part k of n: the
     search values only the ways the tiles may lie whose place is k more than a
     multiple of n, so that n endgames, one for each part, value each way once
-    between them. k is below n. A candidate's draws from all n parts, weighed
-    by their counts, are the whole search's.
-  estimates: true or false, optional (false if left out); not read with an
-    empty bag. The search's early passes value every move fast where a line
-    still leaves tiles in the bag, each such value an estimate and the answer
-    then not exact, and its later passes make them exact.
-  cuts: true or false, or null, optional; not read with an empty bag. The
+    between them; null for the whole search. k is below n. A candidate's draws
+    from all n parts, weighed by their counts, are the whole search's.
+  estimates: true or false, required; not read with an empty bag. The search's
+    early passes value every move fast where a line still leaves tiles in the
+    bag, each such value an estimate and the answer then not exact, and its
+    later passes make them exact; false for none.
+  cuts: true or false, or null, required; not read with an empty bag. The
     search stops valuing a move once it cannot win as often as the best so far,
-    listing it as a cut candidate (below). Left out or null, it cuts: a step's
-    ms is the step's share of the search, not a limit on it.
-  root_moves: array of plays or null, optional. The plays the search may choose
-    its play among, as below; left out, it may choose any.
-  shortlist: shortlist handle or null, optional. A shortlist of this position,
+    listing it as a cut candidate (below). Null, it cuts: a step's ms is the
+    step's share of the search, not a limit on it.
+  root_moves: array of plays or null, required. The plays the search may choose
+    its play among, as below; null, it may choose any.
+  shortlist: shortlist handle or null, required. A shortlist of this position,
     as sim_new takes one, whose plays root_ids, endgame_prioritize, and
-    draws_of then name by id.
-  root_ids: array of whole numbers or null, optional. root_moves given as ids
+    draws_of then name by id; null for none.
+  root_ids: array of whole numbers or null, required. root_moves given as ids
     in the endgame's shortlist, and never with root_moves; the plays are
     checked as root_moves are, at this endgame's position, its bag and
-    exchanges included.
+    exchanges included; null for none.
 
 endgame_new refuses an empty rack, a rack that is not full while the bag holds
-a tile, a position whose opponent holds no tiles, model or exchanges left out
-where they are required (below), and known tiles that are more than a rack
-holds or not all among the tiles unseen. Under a cap, an endgame with tiles in
+a tile, a position whose opponent holds no tiles, model or exchanges null where
+they must not be (below), and known tiles that are more than a rack holds or
+not all among the tiles unseen. Under a cap, an endgame with tiles in
 the bag whose ways the tiles may lie do not fit throws out_of_memory. So does
 one whose root_moves or root_ids do not fit, under a cap or not.
 
@@ -991,13 +995,13 @@ holding -128 ("invalid blank tile") or a score past 2147483 points either way
 way. root_ids is refused for an endgame with no shortlist ("no shortlist
 attached") or with an id the shortlist lacks ("shortlist move 9: none such").
 
-model and exchanges are required with two or more tiles in the bag; with one
-tile, under rules that allow an exchange while the bag holds a tile (Spanish);
-and with one tile when part or cuts is given or estimates is true. Otherwise,
-with one tile in the bag, model left out is "random_draws" and exchanges left
-out is [0, 0]. An endgame with one tile in the bag is searched as one with
-more, with root_moves, root_ids, or neither, and all this file gives for tiles
-in the bag holds for it.
+model and exchanges must not be null with two or more tiles in the bag; with
+one tile, under rules that allow an exchange while the bag holds a tile
+(Spanish); and with one tile when part or cuts is not null or estimates is
+true. Otherwise, with one tile in the bag, model null is "random_draws" and
+exchanges null is [0, 0]. An endgame with one tile in the bag is searched as
+one with more, with root_moves, root_ids, or neither, and all this file gives
+for tiles in the bag holds for it.
 
 An endgame holds its rules, the lexicon pruned for its board (under a cap
 without room for the prune, the lexicon itself), and its solver's table from
@@ -1006,33 +1010,32 @@ step to step.
 endgame_step(handle, request) solves the endgame for a time and answers where
 it stands. The request:
 
-  ms: number, 0 or more, or null, optional. The most milliseconds to solve;
-    left out, no limit, the search runs to its end; 0 solves nothing and
-    answers the last answer. An exact answer stays: a later step solves nothing
-    more.
-  first_moves_ms: number, 0 or more, or null, optional; only with an empty bag.
-    After solving, value every first move as well, on the table the steps kept,
-    in at most this many milliseconds more; the answer's candidates then list
-    them.
-  priority: array of plays or null, optional. Moves the search has yet to
+  ms: number, 0 or more, or null, required. The most milliseconds to solve;
+    null, no limit, the search runs to its end; 0 solves nothing and answers
+    the last answer. An exact answer stays: a later step solves nothing more.
+  first_moves_ms: number, 0 or more, or null, required; not null only with an
+    empty bag. After solving, value every first move as well, on the table the
+    steps kept, in at most this many milliseconds more; the answer's candidates
+    then list them; null for none.
+  priority: array of plays or null, required. Moves the search has yet to
     value, to value first, in the order given, each a play as the answer's
     candidates give it; a play that is not such a move is passed over. With an
     empty bag, priority orders the moves first_moves_ms values.
-    Left out or null, the step uses the priority endgame_prioritize saved, if
-    any; given, even as [], it takes that one's place for this step alone.
-  draws_of: whole number, play, object, or null, optional; with an empty bag
+    Null, the step uses the priority endgame_prioritize saved, if any; given,
+    even as [], it takes that one's place for this step alone.
+  draws_of: whole number, play, object, or null, required; with an empty bag
     the answer as without it. The candidate whose draws to give, by its place
     in the answer's candidates, by its play as the answer gives it, or by
-    {"id":n}, its id in the endgame's shortlist. An id with no draws is refused
-    ("draws_of: shortlist move 9 has no draws").
-  draws_range: [from, to] or null, optional; only with draws_of. The draws from
-    place from to before place to.
-  candidates_range: [from, to] or null, optional. Give only the candidates from
+    {"id":n}, its id in the endgame's shortlist; null for none. An id with no
+    draws is refused ("draws_of: shortlist move 9 has no draws").
+  draws_range: [from, to] or null, required; not null only with draws_of. The
+    draws from place from to before place to; null for them all.
+  candidates_range: [from, to] or null, required. Give only the candidates from
     place from to before place to, and candidates_total; a place past the last
-    reads as the last.
-  brief: true or false, optional (false if left out). Give only the answer's
-    state, with no line or candidates; with draws_of or candidates_range, the
-    answer those ask for.
+    reads as the last; null for them all.
+  brief: true or false, required. Give only the answer's state, with no line or
+    candidates; with draws_of or candidates_range, the answer those ask for.
+    With false, the whole answer.
 
 The fields that shape the answer do not change the solve.
 
@@ -1040,11 +1043,12 @@ A priority changes neither which plays are candidates nor what an exact answer
 means: the moves it leaves out are still valued, and values already found stay.
 A step may give another priority to steer what it values, or none. With tiles
 in the bag, priority orders the moves the pass under way has yet to value, and
-a step orders nothing unless it solves, its ms above 0 or left out. With an
-empty bag, the solve that ms runs keeps its own order, and priority orders the
-moves of first_moves_ms, as in
+a step orders nothing unless it solves, its ms above 0 or null. With an empty
+bag, the solve that ms runs keeps its own order, and priority orders the moves
+of first_moves_ms, as in
 
-  {"ms":0,"first_moves_ms":200,"priority":[{"action":"exchange","tiles":[]}]}
+  {"ms":0,"first_moves_ms":200,"priority":[{"action":"exchange","tiles":[]}],
+   "draws_of":null,"draws_range":null,"candidates_range":null,"brief":false}
 
 From a step that gives an empty bag's endgame a priority on, the endgame keeps
 its first-move values from step to step: each later first_moves_ms adds its
