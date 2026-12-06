@@ -2322,7 +2322,7 @@ impl serde::Serialize for SimPliesJson<'_> {
 }
 
 // how a chance to win has its game: won, lost, or still open
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(PartialEq, Debug)]
 enum Outcome {
     Won,
     Lost,
