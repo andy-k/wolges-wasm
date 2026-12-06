@@ -3263,7 +3263,6 @@ fn placed_squares(
 }
 
 // a play the opponent may make, its tiles' multiset by its id
-#[derive(Clone)]
 struct ThreatFound {
     down: bool,
     lane: i8,
