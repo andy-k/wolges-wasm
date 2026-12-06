@@ -3309,7 +3309,6 @@ impl Ord for ThreatFound {
 
 // the top most plays offered, and plays let go, whose words' room the next
 // ones offered take over
-#[derive(Clone)]
 struct ThreatTop {
     most: usize,
     heap: std::collections::BinaryHeap<ThreatFound>,
