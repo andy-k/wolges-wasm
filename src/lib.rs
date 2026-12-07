@@ -1897,6 +1897,7 @@ struct SimCandidate {
     challenged_off: bool,
     static_equity: f64,
     state: SimState,
+    pinned: bool, // never pruned
     first_iter: u64,
     wins: Vec<f64>,
     equities: Vec<f64>,
@@ -2267,6 +2268,7 @@ impl serde::Serialize for SimCandidatesJson<'_> {
             }),
             challenged_off: c.challenged_off,
             state: c.state.name(),
+            pinned: c.pinned,
             n: c.objective.count() as u64,
             win: (&c.win).into(),
             equity: (&c.equity).into(),
@@ -2380,6 +2382,7 @@ fn prune_behind(candidates: &mut [SimCandidate], z: f64, decided: f64) {
                 (&c.wins, &lead.wins)
             };
             c.state == SimState::Running
+                && !c.pinned
                 && move_picker::behind_paired(mine, c.first_iter, leads, lead.first_iter, z)
         })
         .collect::<Vec<_>>();
@@ -2473,6 +2476,8 @@ struct SimCandidateReport<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     challenged_off: bool,
     state: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
     n: u64,
     win: SimStat,
     equity: SimStat,
@@ -4921,6 +4926,20 @@ enum SimChange {
     Resume,
 }
 
+// what a change does to each of a sim's candidates given: a change an
+// endgame's roots take too, or a pin
+enum CandidateChange {
+    Of(SimChange),
+    Pin,   // never pruned, a play not one made one as Add makes it
+    Unpin, // pruned again as its results say
+}
+
+impl From<SimChange> for CandidateChange {
+    fn from(change: SimChange) -> Self {
+        Self::Of(change)
+    }
+}
+
 // a play a change was given: as the sim holds it, as analyze lists a play,
 // whether it was challenged off (said only when it was), and where it stood
 // before the change ("absent" if not in the sim)
@@ -4935,7 +4954,12 @@ struct SimChanged {
 // a change to a sim's candidates: every play given is checked first, and one
 // that is no play here refuses the whole change, naming it; then each changes
 // as it can, one that cannot left as it is
-fn do_sim_change(handle: u32, plays_str: &str, change: SimChange) -> Result<String, String> {
+fn do_sim_change(
+    handle: u32,
+    plays_str: &str,
+    change: impl Into<CandidateChange>,
+) -> Result<String, String> {
+    let change = change.into();
     let sim_plays = serde_json::from_str::<Vec<SimPlay>>(plays_str).map_err(err_to_str)?;
     let mut sims = SIMS.lock().map_err(err_to_str)?;
     let sim = sims.live.get_mut(&handle).ok_or_else(|| no_sim(handle))?;
@@ -4991,10 +5015,23 @@ pub fn sim_resume(sim: u32, plays_str: String) -> Result<String, JsValue> {
     Ok(do_sim_change(sim, &plays_str, SimChange::Resume)?)
 }
 
+// candidates never pruned until unpinned, a play not one made one as sim_add
+// makes it, a pruned one rolled out again from the next iteration on
+#[wasm_bindgen]
+pub fn sim_pin(sim: u32, plays_str: String) -> Result<String, JsValue> {
+    Ok(do_sim_change(sim, &plays_str, CandidateChange::Pin)?)
+}
+
+// pinned candidates pruned again as their results say
+#[wasm_bindgen]
+pub fn sim_unpin(sim: u32, plays_str: String) -> Result<String, JsValue> {
+    Ok(do_sim_change(sim, &plays_str, CandidateChange::Unpin)?)
+}
+
 impl Sim {
     fn change_candidate(
         &mut self,
-        change: &SimChange,
+        change: &CandidateChange,
         at: Option<usize>,
         id: Option<u32>,
         play: &movegen::Play,
@@ -5002,27 +5039,42 @@ impl Sim {
         static_equity: f64,
     ) {
         match (change, at) {
-            (SimChange::Add, None) => self.candidates.push(SimCandidate {
-                id,
-                play: play.clone(),
-                challenged_off,
-                static_equity,
-                state: SimState::Running,
-                first_iter: self.iterations + 1,
-                wins: Vec::new(),
-                equities: Vec::new(),
-                objective: stats::Stats::new(),
-                equity: stats::Stats::new(),
-                spread: stats::Stats::new(),
-                leaves: stats::Stats::new(),
-                win: stats::Stats::new(),
-                plies: Vec::new(),
-            }),
-            (SimChange::Remove, Some(at)) => {
+            (CandidateChange::Of(SimChange::Add) | CandidateChange::Pin, None) => {
+                self.candidates.push(SimCandidate {
+                    id,
+                    play: play.clone(),
+                    challenged_off,
+                    static_equity,
+                    state: SimState::Running,
+                    pinned: matches!(change, CandidateChange::Pin),
+                    first_iter: self.iterations + 1,
+                    wins: Vec::new(),
+                    equities: Vec::new(),
+                    objective: stats::Stats::new(),
+                    equity: stats::Stats::new(),
+                    spread: stats::Stats::new(),
+                    leaves: stats::Stats::new(),
+                    win: stats::Stats::new(),
+                    plies: Vec::new(),
+                })
+            }
+            (CandidateChange::Of(SimChange::Remove), Some(at)) => {
                 self.candidates.remove(at);
             }
-            (SimChange::Pause, Some(at)) => self.candidates[at].state = SimState::Paused,
-            (SimChange::Resume, Some(at)) => self.candidates[at].state = SimState::Running,
+            (CandidateChange::Of(SimChange::Pause), Some(at)) => {
+                self.candidates[at].state = SimState::Paused
+            }
+            (CandidateChange::Of(SimChange::Resume), Some(at)) => {
+                self.candidates[at].state = SimState::Running
+            }
+            (CandidateChange::Pin, Some(at)) => {
+                let candidate = &mut self.candidates[at];
+                candidate.pinned = true;
+                if candidate.state == SimState::Pruned {
+                    candidate.state = SimState::Running;
+                }
+            }
+            (CandidateChange::Unpin, Some(at)) => self.candidates[at].pinned = false,
             _ => {}
         }
     }
@@ -5056,7 +5108,12 @@ impl Sim {
 
 // return the previous state of each id in request order, from 0 for absent to
 // 3 for pruned. Check all the ids before making any change.
-fn do_sim_change_ids(handle: u32, ids: &[u32], change: SimChange) -> Result<Vec<u8>, String> {
+fn do_sim_change_ids(
+    handle: u32,
+    ids: &[u32],
+    change: impl Into<CandidateChange>,
+) -> Result<Vec<u8>, String> {
+    let change = change.into();
     use std::hash::BuildHasher;
     let mut sims = SIMS.lock().map_err(err_to_str)?;
     let sim = sims.live.get_mut(&handle).ok_or_else(|| no_sim(handle))?;
@@ -5070,7 +5127,11 @@ fn do_sim_change_ids(handle: u32, ids: &[u32], change: SimChange) -> Result<Vec<
         .try_reserve_exact(ids.len())
         .map_err(|_| OUT_OF_MEMORY)?;
     let rules = sim.game_config.clone();
-    let mut room = if matches!(change, SimChange::Add) && !ids.is_empty() {
+    let adds = matches!(
+        change,
+        CandidateChange::Of(SimChange::Add) | CandidateChange::Pin
+    );
+    let mut room = if adds && !ids.is_empty() {
         sim.candidates
             .try_reserve(ids.len())
             .map_err(|_| OUT_OF_MEMORY)?;
@@ -5137,8 +5198,8 @@ fn do_sim_change_ids(handle: u32, ids: &[u32], change: SimChange) -> Result<Vec<
             },
         };
         match (&change, at) {
-            (SimChange::Remove, Some(at)) => removed[at] = true,
-            (SimChange::Add, None) => {
+            (CandidateChange::Of(SimChange::Remove), Some(at)) => removed[at] = true,
+            (CandidateChange::Of(SimChange::Add) | CandidateChange::Pin, None) => {
                 by_id.insert(id, sim.candidates.len());
                 removed.push(false);
                 sim.change_candidate(&change, at, Some(id), play, false, static_equity);
@@ -5171,6 +5232,16 @@ pub fn sim_pause_ids(sim: u32, ids: &[u32]) -> Result<Vec<u8>, JsValue> {
 #[wasm_bindgen]
 pub fn sim_resume_ids(sim: u32, ids: &[u32]) -> Result<Vec<u8>, JsValue> {
     Ok(do_sim_change_ids(sim, ids, SimChange::Resume)?)
+}
+
+#[wasm_bindgen]
+pub fn sim_pin_ids(sim: u32, ids: &[u32]) -> Result<Vec<u8>, JsValue> {
+    Ok(do_sim_change_ids(sim, ids, CandidateChange::Pin)?)
+}
+
+#[wasm_bindgen]
+pub fn sim_unpin_ids(sim: u32, ids: &[u32]) -> Result<Vec<u8>, JsValue> {
+    Ok(do_sim_change_ids(sim, ids, CandidateChange::Unpin)?)
 }
 
 // a sim let go, with the tables it holds
@@ -7855,6 +7926,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sim_pins_and_unpins_by_id() {
+        let lexicon = "sim-ids-pin";
+        tiny_lexicon(lexicon);
+        let request = serde_json::json!({
+            "rack": [S, E, A, T], "board": report(&cat_board()), "lexicon": lexicon,
+            "rules": "CrosswordGame", "leave": "noleave", "scores": [0, 0], "turn": 0,
+            "zero_turns": 0, "pass_turns": 0, "plies": 2, "seed": 7,
+        });
+        let shortlist = shortlist::do_new(&request.to_string()).unwrap();
+        let ids = shortlist::do_add(shortlist, &format!("[{CATS},{PASS}]")).unwrap();
+        let mut request = request;
+        request["shortlist"] = serde_json::json!(shortlist);
+        let sim = do_sim_new(&sim_new_request(&request.to_string())).unwrap();
+        let change = |ids: &[u32], change| do_sim_change_ids(sim, ids, change).unwrap();
+        let (cats, pass) = (ids[0], ids[1]);
+        assert_eq!(change(&[cats], SimChange::Add.into()), [0]);
+        assert_eq!(change(&[cats, pass], CandidateChange::Pin), [1, 0]);
+        assert_eq!(change(&[cats], CandidateChange::Unpin), [1]);
+        let answer = report(
+            &do_sim_step(
+                sim,
+                &sim_step_request(r#"{"iterations":0,"prune":false,"compact":true}"#),
+                || 0.0,
+            )
+            .unwrap(),
+        );
+        let pinned = (answer["candidates"].as_array().unwrap().iter())
+            .map(|candidate| (candidate["id"].clone(), candidate.get("pinned").cloned()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pinned,
+            [
+                (serde_json::json!(cats), None),
+                (serde_json::json!(pass), Some(serde_json::json!(true))),
+            ]
+        );
+        do_sim_free(sim).unwrap();
+        shortlist::do_free(shortlist).unwrap();
+    }
+
+    #[test]
     fn sim_and_shortlist_keep_the_same_moves_by_id() {
         let lexicon = "sim-shortlist";
         tiny_lexicon(lexicon);
@@ -9824,6 +9936,28 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
+    #[test]
+    fn a_pinned_candidate_is_never_pruned_until_unpinned() {
+        let sim = cat_sim("tiny-sim-prune");
+        let pin = |change: CandidateChange| {
+            let answer = do_sim_change(sim, &format!("[{PASS}]"), change).unwrap();
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap()[0]["was"].clone()
+        };
+        assert_eq!(pin(CandidateChange::Pin), "running");
+        let answer = step(sim, &format!(r#"{{"iterations":256,{}}}"#, pruning(0.0)));
+        assert_eq!(states(&answer), ["running", "running"]);
+        assert_eq!(ns(&answer), [256, 256]);
+        assert_eq!(answer["candidates"][1]["pinned"], true);
+        assert_eq!(pin(CandidateChange::Unpin), "running");
+        let answer = step(sim, &format!(r#"{{"iterations":256,{}}}"#, pruning(0.0)));
+        assert_eq!(states(&answer), ["running", "pruned"]);
+        assert!(answer["candidates"][1].get("pinned").is_none());
+        assert_eq!(pin(CandidateChange::Pin), "pruned");
+        let answer = step(sim, r#"{"iterations":1,"prune":false}"#);
+        assert_eq!(states(&answer), ["running", "running"]);
+        do_sim_free(sim).unwrap();
+    }
+
     fn best_pruned_share(k: usize, budget: u64, decisions: u64) -> f64 {
         use rand::SeedableRng;
         let z = move_picker::paired_z(budget);
@@ -9885,6 +10019,7 @@ mod tests {
             challenged_off: false,
             static_equity: 0.0,
             state: SimState::Running,
+            pinned: false,
             first_iter: 1,
             wins: wins.into(),
             equities: equities.into(),

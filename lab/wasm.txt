@@ -76,8 +76,8 @@ its handle, a whole number, and later calls name it:
   threats question: made by threats_new; stepped by threats_step; freed by
     threats_free.
   sim: made by sim_new; changed by sim_add, sim_remove, sim_pause, sim_resume,
-    sim_set, and the id calls (sim_add_ids and the others); stepped by
-    sim_step; freed by sim_free.
+    sim_pin, sim_unpin, sim_set, and the id calls (sim_add_ids and the
+    others); stepped by sim_step; freed by sim_free.
   endgame: made by endgame_new; stepped by endgame_step; ordered by
     endgame_prioritize; its table taken by a later endgame_new (warm_from);
     freed by endgame_free.
@@ -791,8 +791,8 @@ both, and answers how its candidates stand. The request:
   max_memory_mb: whole number or null, required. The sim's cap from this step
     on, in place of the one before; null, the cap stays as it was.
 
-When the step prunes, each running candidate behind the leader is pruned: it is
-no longer rolled out, and its rollouts stay. The leader is, of the running
+When the step prunes, each running candidate behind the leader is pruned,
+unless it is pinned: it is no longer rolled out, and its rollouts stay. The leader is, of the running
 candidates, the won one of the highest equity where any game is won, the one of
 the highest equity where every game is lost, and otherwise the one of the
 highest chance to win. A candidate is behind when its difference from the
@@ -822,6 +822,7 @@ Each candidate:
     candidate named by id.
   challenged_off: true, given only for a play challenged off.
   state: "running", "paused", or "pruned".
+  pinned: true, given only for a candidate pinned.
   n: how many times the candidate was rolled out.
   win: the statistic of its rollouts' chance to win.
   equity: the statistic of its rollouts' change in spread, in points, with the
@@ -846,8 +847,8 @@ Each candidate:
 sim_step throws out_of_memory where its answer does not fit.
 
 sim_add(handle, plays), sim_remove(handle, plays), sim_pause(handle, plays),
-and sim_resume(handle, plays) change a sim's candidates between steps. plays is
-a JSON array of sim plays. Every play is checked first, as play_score checks
+sim_resume(handle, plays), sim_pin(handle, plays), and sim_unpin(handle, plays)
+change a sim's candidates between steps. plays is a JSON array of sim plays. Every play is checked first, as play_score checks
 one, and a play that is no play on the position refuses the whole call, the
 message naming it, as in: plays[1]: word is not whole word. A word the lexicon
 lacks stands, as a phony no one challenged would. A play challenged off with a
@@ -860,6 +861,10 @@ bonus is refused.
     pruned one becomes paused.
   sim_resume: paused or pruned plays in the sim are rolled out again from the
     next iteration on.
+  sim_pin: plays are pinned: never pruned until unpinned. A play not in the
+    sim joins it as with sim_add; a pruned one is rolled out again from the
+    next iteration on; a paused one stays paused.
+  sim_unpin: pinned plays in the sim are pruned again as their results say.
 
 Each answers a JSON array with one entry for each play, in the order given:
 
@@ -877,8 +882,9 @@ play challenged off is a candidate apart from the same play standing. A play of
 one tile is one candidate whichever way it is written.
 
 sim_add_ids(handle, ids), sim_remove_ids(handle, ids), sim_pause_ids(handle,
-ids), and sim_resume_ids(handle, ids) do as sim_add, sim_remove, sim_pause, and
-sim_resume do, for the plays named by ids, a Uint32Array of ids in the sim's
+ids), sim_resume_ids(handle, ids), sim_pin_ids(handle, ids), and
+sim_unpin_ids(handle, ids) do as sim_add, sim_remove, sim_pause, sim_resume,
+sim_pin, and sim_unpin do, for the plays named by ids, a Uint32Array of ids in the sim's
 shortlist. Each answers a Uint8Array with one byte for each id, in the order
 given, saying where its play stood before the change: 0 absent, 1 running, 2
 paused, or 3 pruned. Every id is checked first. A sim with no shortlist is
