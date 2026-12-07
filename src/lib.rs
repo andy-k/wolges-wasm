@@ -1980,7 +1980,7 @@ fn iteration_seed(seed: u64, iteration: u64) -> u64 {
 fn rollout(
     simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false>,
     game_config: &game_config::GameConfig,
-    graphs: &'_ movegen::Vocab<'_, kwg::Node24>,
+    graphs: &'_ movegen::Vocab<kwg::Node24>,
     klv: &Klv,
     play: &movegen::Play,
     challenged_off: bool,
@@ -2645,8 +2645,16 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let seed = req
         .seed
         .unwrap_or_else(|| RNG.with(|rng| rng.borrow_mut().next_u64()));
-    let mut simmer = simmer::Simmer::with_generator(&game_config, game_config.own_generator()?)
-        .map_err(wolges_err)?;
+    let mut simmer = simmer::Simmer::with_generator(
+        &game_config,
+        game_config.own_generator()?,
+        simmer::RolloutPolicy {
+            positional: None,
+            endgame_search: None,
+            emptying_search: None,
+        },
+    )
+    .map_err(wolges_err)?;
     let packed = inferred.map(|inferred| simmer::KeptLeaves {
         seat: opponent as u8,
         leaves: inferred.leaves,
@@ -2657,9 +2665,11 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
             &game_config,
             &game_state,
             &simmer::SimChoices {
+                num_sim_plies: req.plies.unwrap_or(usize::MAX),
+                report_win_prob: true,
+                kept_leaves: &known,
                 packed: packed.as_slice(),
                 opponents_pass: req.opponents_pass,
-                ..simmer::SimChoices::new(req.plies.unwrap_or(usize::MAX), true, &known)
             },
         )
         .map_err(wolges_err)?;
@@ -5249,9 +5259,11 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
                 &sim.game_config,
                 &sim.pristine,
                 &simmer::SimChoices {
+                    num_sim_plies: sim.plies.unwrap_or(usize::MAX),
+                    report_win_prob: true,
+                    kept_leaves: &[],
                     packed: &packed,
                     opponents_pass,
-                    ..simmer::SimChoices::new(sim.plies.unwrap_or(usize::MAX), true, &[])
                 },
             )
             .map_err(wolges_err)?;
@@ -5821,12 +5833,6 @@ macro_rules! step_solver {
             },
         }
         .map_err(wolges_err)?
-        .map(|solver| {
-            solver.with_root_moves(match &$endgame.running {
-                Some(running) => running.as_ref(),
-                None => $endgame.root_moves.as_ref(),
-            })
-        })
     };
 }
 
@@ -5880,6 +5886,7 @@ impl Endgame {
             states: None,
             memory: cap,
             clock: Some(clock),
+            stop: None,
         };
         let found = solver.peg_bag_rows(progress, play, rows, &limits);
         self.table = Some(solver.take_table());
@@ -6038,10 +6045,9 @@ impl Endgame {
         if self.root_plays.is_empty() {
             let cap = self.cap(memory);
             let vocab = movegen::Vocab::bare(self.kwg.kwg());
-            let Some(solver) = step_solver!(self, &vocab, cap.clone()) else {
+            let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
                 return Err(OUT_OF_MEMORY.into());
             };
-            let mut solver = solver.with_root_moves(self.root_moves.as_ref());
             let racks = self.racks();
             solver.init_after_scoreless_turns(
                 &self.board_tiles,
@@ -6049,7 +6055,7 @@ impl Endgame {
                 self.pass_turns,
                 self.zero_turns,
             );
-            let plays = solver.root_plays(self.turn);
+            let plays = solver.root_plays(self.turn, &mut self.root_moves);
             self.solver = Some(solver.into_kept());
             self.root_plays = plays.map_err(wolges_err)?.ok_or(OUT_OF_MEMORY)?;
         }
@@ -6099,6 +6105,7 @@ impl Endgame {
                     ),
                     &state,
                     running,
+                    &mut play_scorer::PlayScorer::new(),
                 )
                 .map_err(wolges_err)?,
             ))
@@ -6160,11 +6167,10 @@ impl Endgame {
         }
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
-        let Some(solver) = step_solver!(self, &vocab, cap.clone()) else {
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
             self.answer.out_of_memory = true;
             return Ok(());
         };
-        let mut solver = solver.with_root_priority(priority);
         match self.table.take() {
             Some(table) => {
                 if solver.give_table(table).is_err() {
@@ -6181,11 +6187,12 @@ impl Endgame {
             states: None,
             memory: cap,
             clock: Some(clock),
+            stop: None,
         };
         let lead = points(equity::Equity::new(self.lead));
         let steps = self.answer.steps + 1;
         let answer = if let Some(progress) = self.peg_bag.as_mut() {
-            let peg = solver.resume_peg_best(progress, &limits, 1);
+            let peg = solver.resume_peg_best(progress, &limits, 1, priority);
             let peg = peg
                 .map_err(wolges_err)
                 .and_then(|peg| peg.map_err(|unsupported| unsupported.to_string()));
@@ -6236,9 +6243,15 @@ impl Endgame {
                 self.pass_turns,
                 self.zero_turns,
             );
+            let root_moves = match &mut self.running {
+                Some(running) => running,
+                None => &mut self.root_moves,
+            };
             let solved = match self.finished {
-                Some(finished) => solver.solve_within_after(self.turn, &limits, finished),
-                None => solver.solve_within(self.turn, &limits),
+                Some(finished) => {
+                    solver.solve_within_after(self.turn, &limits, finished, root_moves)
+                }
+                None => solver.solve_within(self.turn, &limits, root_moves),
             };
             let solved = match solved {
                 Ok(solved) => solved,
@@ -6254,7 +6267,7 @@ impl Endgame {
             }
             let mut line = Vec::new();
             solver
-                .collect_pv(self.turn, &mut line)
+                .collect_pv(self.turn, &mut line, root_moves)
                 .map_err(wolges_err)?;
             let value = solved.value.map(points);
             EndgameAnswer {
@@ -6315,11 +6328,10 @@ impl Endgame {
         }
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
-        let Some(solver) = step_solver!(self, &vocab, cap.clone()) else {
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
             self.answer.out_of_memory = true;
             return Ok(());
         };
-        let mut solver = solver.with_root_priority(priority);
         match self.table.take() {
             Some(table) => {
                 if solver.give_table(table).is_err() {
@@ -6336,6 +6348,7 @@ impl Endgame {
             states: None,
             memory: cap,
             clock: Some(clock),
+            stop: None,
         };
         let lead = points(equity::Equity::new(self.lead));
         let mut racks = [Vec::new(), Vec::new()];
@@ -6351,7 +6364,11 @@ impl Endgame {
             self.pass_turns,
             self.zero_turns,
         );
-        let valued = solver.value_first_moves(self.turn, &limits);
+        let root_moves = match &mut self.running {
+            Some(running) => running,
+            None => &mut self.root_moves,
+        };
+        let valued = solver.value_first_moves(self.turn, &limits, root_moves, priority);
         self.nodes += solver.searched();
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
@@ -6640,6 +6657,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
                 ),
                 &state,
                 plays,
+                &mut play_scorer::PlayScorer::new(),
             )
             .map_err(|err| root_moves_refusal(err, root_field))?,
         )
@@ -6651,6 +6669,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
             // the position's splits, taken only where the cap has room for
             // them
             let progress = endgame::PegBagProgress::new_within(
+                &game_config,
                 endgame::PegBagPosition {
                     mover: req.turn,
                     board: kibitzer.board_tiles.clone(),
@@ -6666,17 +6685,18 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
                 endgame::PegBagChoices {
                     part: req.part.map_or((0, 1), |[k, n]| (k, n)),
                     estimates: req.estimates,
+                    cuts: req.cuts != Some(false),
+                    mover_unknown: 0,
+                    roots: match root_moves.take() {
+                        Some(root_moves) => endgame::PegBagRoots::Only(root_moves),
+                        None => endgame::PegBagRoots::Every,
+                    },
                 },
                 limit.as_ref(),
             )
             .map_err(wolges_err)?
             .ok_or(OUT_OF_MEMORY)?;
-            let progress = if req.cuts == Some(false) {
-                progress.without_cuts().map_err(wolges_err)?
-            } else {
-                progress.with_cuts().map_err(wolges_err)?
-            };
-            Some(progress.with_root_moves(root_moves.take()))
+            Some(progress)
         }
         None => None,
     };
@@ -8737,8 +8757,11 @@ mod tests {
                     &sim.game_config,
                     &sim.pristine,
                     &simmer::SimChoices {
+                        num_sim_plies: sim.plies.unwrap_or(usize::MAX),
+                        report_win_prob: true,
+                        kept_leaves: &[],
                         packed: &[simmer::KeptLeaves::listed(1, &listed)],
-                        ..simmer::SimChoices::new(sim.plies.unwrap_or(usize::MAX), true, &[])
+                        opponents_pass: false,
                     },
                 )
                 .unwrap();
@@ -10827,7 +10850,7 @@ mod tests {
         let mut sorted = rack.to_vec();
         sorted.sort_unstable();
         solver.init(&kibitzer.board_tiles, [&sorted, &others]);
-        let value = solver.solve(0).unwrap();
+        let value = solver.solve(0, &mut None).unwrap();
         assert_eq!(answer["value"].as_f64().unwrap(), points(value));
 
         // an exact answer stays: a later step solves nothing, and ms 0 reads it
@@ -11000,7 +11023,7 @@ mod tests {
             let mut sorted = rack.to_vec();
             sorted.sort_unstable();
             solver.init(&kibitzer.board_tiles, [&sorted, &others]);
-            let value = solver.solve(0).unwrap();
+            let value = solver.solve(0, &mut None).unwrap();
             assert_eq!(answer["value"].as_f64().unwrap(), points(value), "{rules}");
             do_endgame_free(handle).unwrap();
         }
@@ -11608,6 +11631,7 @@ mod tests {
         let mut sorted = rack.to_vec();
         sorted.sort_unstable();
         let mut progress = endgame::PegBagProgress::new(
+            &game_config,
             endgame::PegBagPosition {
                 mover: 0,
                 board: kibitzer.board_tiles.clone(),
@@ -11623,11 +11647,14 @@ mod tests {
             endgame::PegBagChoices {
                 part: (0, 1),
                 estimates: false,
+                cuts: true,
+                mover_unknown: 0,
+                roots: endgame::PegBagRoots::Every,
             },
         )
         .unwrap();
         let result = solver
-            .resume_peg(&mut progress, &endgame::Limits::NONE, 1)
+            .resume_peg(&mut progress, &endgame::Limits::NONE, 1, &[])
             .unwrap()
             .unwrap();
         let play: kibitzer::JsonPlay = result.best_move.as_ref().unwrap().into();
