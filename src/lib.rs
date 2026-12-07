@@ -6095,6 +6095,7 @@ impl Endgame {
                 .rack
                 .clone_from(&self.rack);
             state.bag.set_from_iter([]);
+            let mut taken = Taken::<PlayScoreRoom>::from(&self.game_config.play_score_rooms)?;
             Some(Some(
                 endgame::RootMoves::checked(
                     &movegen::BoardSnapshot::new(
@@ -6105,7 +6106,7 @@ impl Endgame {
                     ),
                     &state,
                     running,
-                    &mut play_scorer::PlayScorer::new(),
+                    &mut taken.ps,
                 )
                 .map_err(wolges_err)?,
             ))
@@ -6647,6 +6648,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         state.players[turn].rack.clone_from(&rack);
         state.players[turn].num_exchanges = bag_search.as_ref().map_or(0, |(_, made)| made[turn]);
         state.bag.set_from_iter(std::iter::repeat_n(0, bag));
+        let mut taken = Taken::<PlayScoreRoom>::from(&game_config.play_score_rooms)?;
         Some(
             endgame::RootMoves::checked(
                 &movegen::BoardSnapshot::new(
@@ -6657,7 +6659,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
                 ),
                 &state,
                 plays,
-                &mut play_scorer::PlayScorer::new(),
+                &mut taken.ps,
             )
             .map_err(|err| root_moves_refusal(err, root_field))?,
         )
