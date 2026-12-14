@@ -753,16 +753,16 @@ of sim_new:
     none, as before this field.
   endgame_search: object or null, required. {"plies":p,"most_in_bag":m}: once
     a rollout's bag is empty after its candidate, its endgame is searched p
-    plies deep (1 or more) in place of being played out by static equity, the
-    spread at the end the search finds counted; only where the bag held at
-    most m tiles before the candidate, m a whole number or null for any. Null
-    for no search, as before this field.
+    plies deep in place of being played out by static equity, the spread at
+    the end the search finds counted; only where the bag held at most m tiles
+    before the candidate, m a whole number or null for any. Null, or p 0, for
+    no search, as before this field.
   emptying_search: object or null, required. {"moves":k,"plies":p}: while the
     bag holds a rack's tiles or fewer, a rollout's player picks among its k
-    best moves by static equity (1 or more) the one worth the most, a move
-    emptying the bag valued by what follows it searched p plies deep (1 or
-    more), any other by its static equity. Null for the best static equity, as
-    before this field.
+    best moves by static equity the one worth the most, a move emptying the
+    bag valued by what follows it searched p plies deep, any other by its
+    static equity. Null, or k or p 0, for the best static equity, as before
+    this field.
   exact_emptying: true or false, required. With true, in a game of two, a
     candidate placing at least as many tiles as the bag holds is rolled out
     once on each rack the opponent can hold, each weighed by its chance of
@@ -776,8 +776,8 @@ of sim_new:
     The sim makes the opponent a lexicon of its own, the words of the sim's
     lexicon the board can still take less these (as a pruned lexicon is
     made); under a cap without room for it, sim_new throws out_of_memory. A
-    rollout's endgame search (endgame_search) values both sides by the sim's
-    whole lexicon. The words are taken as given.
+    rollout's endgame and emptying searches play the opponent by its lexicon
+    too. The words are taken as given.
   compare_random: true or false, required; false, as before this field. With
     true, each iteration also rolls every running candidate out with the
     opponent dealt a rack at random from the tiles unseen, nothing known or

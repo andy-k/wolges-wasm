@@ -1954,7 +1954,7 @@ struct SimNewRequest {
     stratified: bool,               // blanks dealt by stratum
 }
 
-// a rollout's endgame searched once its bag is empty, plies deep (1 or more),
+// a rollout's endgame searched once its bag is empty, plies deep (0: none),
 // only where the bag at the decision held at most most_in_bag tiles (null:
 // wherever it held any), as simmer::EndgameSearch
 #[derive(serde::Deserialize)]
@@ -1965,8 +1965,8 @@ struct SimEndgameSearch {
 }
 
 // a rollout's move while the bag holds a rack's worth or fewer: of the best
-// moves by equity, as many as moves (1 or more), the one worth the most, one
-// emptying the bag valued by a search plies deep (1 or more), as
+// moves by equity, as many as moves, the one worth the most, one emptying the
+// bag valued by a search plies deep (either 0: no such search), as
 // simmer::EmptyingSearch
 #[derive(serde::Deserialize)]
 struct SimEmptyingSearch {
@@ -1982,23 +1982,19 @@ fn rollout_policy(req: &SimNewRequest) -> Result<simmer::RolloutPolicy, String> 
         }
         None => None,
     };
-    let endgame_search = match &req.endgame_search {
-        Some(search) => Some(simmer::EndgameSearch {
-            plies: std::num::NonZeroU8::new(search.plies)
-                .ok_or("endgame_search: plies must be 1 or more")?,
+    // a search of 0 plies, or of 0 moves, searches none
+    let endgame_search = (req.endgame_search.as_ref()).and_then(|search| {
+        Some(simmer::EndgameSearch {
+            plies: std::num::NonZeroU8::new(search.plies)?,
             most_in_bag: search.most_in_bag,
-        }),
-        None => None,
-    };
-    let emptying_search = match &req.emptying_search {
-        Some(search) => Some(simmer::EmptyingSearch {
-            moves: std::num::NonZeroUsize::new(search.moves)
-                .ok_or("emptying_search: moves must be 1 or more")?,
-            plies: std::num::NonZeroU8::new(search.plies)
-                .ok_or("emptying_search: plies must be 1 or more")?,
-        }),
-        None => None,
-    };
+        })
+    });
+    let emptying_search = (req.emptying_search.as_ref()).and_then(|search| {
+        Some(simmer::EmptyingSearch {
+            moves: std::num::NonZeroUsize::new(search.moves)?,
+            plies: std::num::NonZeroU8::new(search.plies)?,
+        })
+    });
     Ok(simmer::RolloutPolicy {
         positional,
         endgame_search,
