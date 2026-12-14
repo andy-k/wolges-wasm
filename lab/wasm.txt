@@ -405,11 +405,14 @@ as a JSON array of valued plays. The request:
   exchanges: whole number from 0 to 32767, required. How many times the player
     to move has exchanged, 0 for none; rules that limit exchanges offer none
     past the limit.
+  pass_as_candidate: true or false, required. With true, a pass is listed
+    among the plays by its equity; with false, as before this field, only
+    when no other play is possible.
 
 A play's equity is its static equity (STATIC EQUITY above). The bag is read
 from the board: it is the tiles not on the board less a full rack for each
 player. Exchanges are listed while the bag holds enough to exchange, and a pass
-only when no other play is possible. Plays of equal equity come in no set
+as pass_as_candidate says. Plays of equal equity come in no set
 order, so another count may end its list with another of them. Under WordSmog
 rules, plays that place the same tiles on the same squares for the same score
 and equity are listed once.
@@ -780,6 +783,11 @@ of sim_new:
     opponent dealt a rack at random from the tiles unseen, nothing known or
     kept of it, on the iteration's own seed, so that each candidate's two
     rollouts of an iteration pair (each candidate's random field below).
+  stratified: true or false, required. With true, as before this field, how
+    many blanks each iteration deals the opponent is drawn at a point of the
+    iteration's own spread through their chances (as wolges's sims draw it), so
+    that few iterations already meet each count as often as its chance; with
+    false, the blanks are drawn with the rest of the rack.
 
 The player to move holds rack. The opponent is dealt a full rack from the tiles
 unseen, or all of them when fewer, and the bag holds the rest.

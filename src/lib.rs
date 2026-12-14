@@ -209,6 +209,7 @@ struct AnalyzeRequest {
     leave: String,
     rules: String,
     exchanges: i16,
+    pass_as_candidate: bool, // PassPolicy::AsACandidate, else OnlyWhenForced
 }
 
 #[derive(serde::Deserialize)]
@@ -758,7 +759,11 @@ fn do_analyze(req: AnalyzeRequest, kwg: &CachedKwg) -> Result<String, String> {
                     rack: &req.rack,
                     max_gen: req.max_gen,
                     num_exchanges_by_this_player: req.exchanges,
-                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                    pass_policy: if req.pass_as_candidate {
+                        movegen::PassPolicy::AsACandidate
+                    } else {
+                        movegen::PassPolicy::OnlyWhenForced
+                    },
                     dynamic_leaves: None,
                 },
                 movegen::PlacePredicate::AcceptAll,
@@ -1946,6 +1951,7 @@ struct SimNewRequest {
     exact_emptying: bool,           // emptying plays valued over every deal
     opponent_unknown: Vec<Vec<u8>>, // words it never forms
     random_arm: bool,               // also rolled with a random rack
+    stratified: bool,               // blanks dealt by stratum
 }
 
 // a rollout's endgame searched once its bag is empty, plies deep (1 or more),
@@ -2199,6 +2205,7 @@ struct Sim {
     memory: Option<endgame::MemoryLimit>, // the sim's cap
     theirs: Option<TheirLexicon>,
     random: Option<RandomArm>,
+    stratified: bool,
     random_rows: Vec<(f64, f64)>, // the random arm's scratch: win, equity
 }
 
@@ -2453,9 +2460,8 @@ impl Sim {
             self.simmer.restore_prepared(&self.pristine);
             let sim_iter = (self.part + 1).wrapping_add(self.parts.wrapping_mul(iteration - 1));
             self.simmer.reseed(iteration_seed(self.seed, sim_iter));
-            self.simmer
-                .prepare_iteration(Some(move_picker::stratum_at(self.seed, sim_iter)))
-                .map_err(wolges_err)?;
+            let stratum = (self.stratified).then(|| move_picker::stratum_at(self.seed, sim_iter));
+            self.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
             self.rows.clear();
             self.played.clear();
             // each rollout's row and plies kept within the cap; an iteration
@@ -2517,9 +2523,7 @@ impl Sim {
                 arm.simmer.begin_within(memory.clone());
                 arm.simmer.restore_prepared(&arm.pristine);
                 arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
-                arm.simmer
-                    .prepare_iteration(Some(move_picker::stratum_at(self.seed, sim_iter)))
-                    .map_err(wolges_err)?;
+                arm.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
                 for candidate in &mut self.candidates {
                     if candidate.state != SimState::Running {
                         continue;
@@ -3277,6 +3281,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         theirs,
         random,
         random_rows: Vec::new(),
+        stratified: req.stratified,
     };
 
     let mut sims = SIMS.lock().map_err(err_to_str)?;
@@ -8367,7 +8372,7 @@ mod tests {
                 "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
                 "max_memory_mb": null, "pruned": false, "positional": null,
                 "endgame_search": null, "emptying_search": null, "exact_emptying": false,
-                "opponent_unknown": [], "random_arm": false,
+                "opponent_unknown": [], "random_arm": false, "stratified": true,
             }),
             given,
         )
@@ -11265,6 +11270,59 @@ mod tests {
         for drawn in [format!("[{E},{E}]"), "[99]".to_string()] {
             let err = do_draw_value_of(&format!(r#"{{"drawn":{drawn}}}"#)).unwrap_err();
             assert!(err.starts_with("drawn: "), "{err}");
+        }
+    }
+
+    // analyze lists a pass among the plays when pass_as_candidate asks, and
+    // otherwise only when no other play is possible
+    #[test]
+    fn analyze_lists_a_pass_when_asked() {
+        let lexicon = "tiny-analyze-pass";
+        tiny_lexicon(lexicon);
+        let kwg = CACHED_KWG.read().unwrap()[lexicon].clone();
+        let passes = |as_candidate: bool| {
+            let answer = report(
+                &do_analyze(
+                    serde_json::from_str(&format!(
+                        r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","count":1000,"exchanges":0,"pass_as_candidate":{as_candidate}}}"#,
+                        cat_board()
+                    ))
+                    .unwrap(),
+                    &kwg,
+                )
+                .unwrap(),
+            );
+            let plays = answer.as_array().unwrap();
+            assert!(plays.iter().any(|play| play["action"] == "play"));
+            (plays.iter())
+                .filter(|play| {
+                    play["action"] == "exchange" && play["tiles"] == serde_json::json!([])
+                })
+                .count()
+        };
+        assert_eq!(passes(true), 1);
+        assert_eq!(passes(false), 0);
+    }
+
+    // a sim's draws are its seed's, stratified or not: two sims of one seed
+    // and one choice answer alike
+    #[test]
+    fn a_sims_draws_are_its_seeds_stratified_or_not() {
+        let lexicon = "tiny-sim-stratified";
+        tiny_lexicon(lexicon);
+        for stratified in [true, false] {
+            let answers = [0, 1].map(|_| {
+                let sim = do_sim_new(&sim_new_request(&format!(
+                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7,"stratified":{stratified}}}"#,
+                    cat_board()
+                )))
+                .unwrap();
+                do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
+                let answer = step(sim, r#"{"iterations":8,"prune":false}"#);
+                do_sim_free(sim).unwrap();
+                answer
+            });
+            assert_eq!(answers[0], answers[1], "{stratified}");
         }
     }
 
@@ -14394,7 +14452,7 @@ mod tests {
             many_lexicon(lexicon, jumbled);
             let ask = || {
                 let req = serde_json::from_str::<AnalyzeRequest>(&format!(
-                    r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{},"count":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","exchanges":0}}"#,
+                    r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{},"count":{},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","exchanges":0,"pass_as_candidate":false}}"#,
                     cat_board(),
                     usize::MAX,
                 ))
@@ -14456,8 +14514,10 @@ mod tests {
         let kwg = CACHED_KWG.read().unwrap()[lexicon].clone();
         let analyzed = report(
             &do_analyze(
-                serde_json::from_str(&format!(r#"{{{position},"count":3,"exchanges":0}}"#))
-                    .unwrap(),
+                serde_json::from_str(&format!(
+                    r#"{{{position},"count":3,"exchanges":0,"pass_as_candidate":false}}"#
+                ))
+                .unwrap(),
                 &kwg,
             )
             .unwrap(),
