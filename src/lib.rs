@@ -5926,6 +5926,7 @@ struct EndgameBrief<'a> {
     out_of_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     out_of_memory_in: Option<&'static str>,
+    stopped: Option<&'static str>,
 }
 
 // a ply of an endgame's line: the play, and its mover's gain on the other from
@@ -5965,6 +5966,8 @@ struct EndgameCandidate {
     // with two or more in the bag, the deals its draws count
     #[serde(skip_serializing_if = "Option::is_none")]
     deals: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    won: Option<f64>, // of those, the deals it wins, a tie counted half
     // with draws_of: the rows its whole draws hold (draws_range pages them)
     #[serde(skip_serializing_if = "Option::is_none")]
     draws_total: Option<usize>,
@@ -6041,6 +6044,18 @@ struct EndgameAnswer {
     out_of_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     out_of_memory_in: Option<&'static str>,
+    stopped: Option<&'static str>, // "time" or "memory": what stopped it short
+}
+
+// what stopped a step's search short of the game's end, none if nothing did
+fn stopped_by(exact: bool, out_of_memory: bool) -> Option<&'static str> {
+    if exact {
+        None
+    } else if out_of_memory {
+        Some("memory")
+    } else {
+        Some("time")
+    }
 }
 
 // an endgame a caller steps and frees: its rules and its own word graph, of
@@ -6272,6 +6287,7 @@ impl Endgame {
                 value: (valued.expected_margin).map(|margin| points(margin) - lead),
                 draws: None,
                 deals: Some(deals),
+                won: Some(valued.win_pct * deals as f64),
                 draws_total: None,
                 exact: valued.exact,
                 cut: valued.cut,
@@ -6570,6 +6586,7 @@ impl Endgame {
             let (endgames, nodes) = progress.searched();
             let (k, n) = progress.part_of();
             EndgameAnswer {
+                stopped: stopped_by(peg.exact, peg.out_of_memory),
                 part: (n > 1).then_some([k, n]),
                 out_of_memory: peg.out_of_memory,
                 out_of_memory_in: None,
@@ -6630,6 +6647,7 @@ impl Endgame {
                 .map_err(wolges_err)?;
             let value = solved.value.map(points);
             EndgameAnswer {
+                stopped: stopped_by(solved.exact, solved.out_of_memory),
                 part: None,
                 out_of_memory: solved.out_of_memory,
                 out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
@@ -6748,6 +6766,7 @@ impl Endgame {
                     value: Some(value),
                     draws: None,
                     deals: None,
+                    won: None,
                     draws_total: None,
                     exact: first.exact,
                     cut: false,
@@ -7161,6 +7180,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         finished: None,
         nodes: 0,
         answer: EndgameAnswer {
+            stopped: None,
             part: req.part.filter(|&[_, n]| n > 1),
             out_of_memory: false,
             out_of_memory_in: None,
@@ -7399,6 +7419,7 @@ fn do_endgame_step(
             part: a.part,
             out_of_memory: a.out_of_memory,
             out_of_memory_in: a.out_of_memory_in,
+            stopped: a.stopped,
         };
         return serde_json::to_string(&brief).map_err(err_to_str);
     }
@@ -10752,6 +10773,41 @@ mod tests {
             .collect()
     }
 
+    // an answer says what stopped its search short of the end (nothing before
+    // a step solves, and nothing once exact), and with tiles in the bag each
+    // candidate says the deals it wins, a tie counted half
+    #[test]
+    fn an_endgame_says_what_stopped_it_and_the_deals_each_play_wins() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        for model in ["info_sets", "random_draws"] {
+            let handle = endgame_of(
+                "tiny-endgame-won",
+                &rack,
+                &others,
+                &format!(r#","model":"{model}","exchanges":[0,0]"#),
+            )
+            .unwrap();
+            let before = endgame_step(handle, r#"{"ms":0}"#);
+            assert!(before["stopped"].is_null(), "{before}");
+            let answer = endgame_step(handle, r#"{"ms":null}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            assert!(answer["stopped"].is_null(), "{answer}");
+            let candidates = answer["candidates"].as_array().unwrap();
+            assert!(!candidates.is_empty());
+            for candidate in candidates {
+                let deals = candidate["deals"].as_f64().unwrap();
+                let win = candidate["win"].as_f64().unwrap();
+                let won = candidate["won"].as_f64().unwrap();
+                assert!((won - win * deals).abs() < 1e-9, "{candidate}");
+                assert!((0.0..=deals).contains(&won), "{candidate}");
+            }
+            let brief = endgame_step(handle, r#"{"ms":0,"brief":true}"#);
+            assert!(brief["stopped"].is_null(), "{brief}");
+            do_endgame_free(handle).unwrap();
+        }
+    }
+
     // the bytes held count every byte live, so never fewer than a buffer kept
     #[test]
     fn the_wasm_says_how_many_bytes_it_holds() {
@@ -11356,7 +11412,8 @@ mod tests {
         assert_eq!(
             before,
             serde_json::json!({"bag": 0, "steps": 0, "nodes": 0, "exact": false,
-                "play": null, "spread": 0.0, "depth": 0, "line": [], "out_of_memory": false})
+                "play": null, "spread": 0.0, "depth": 0, "line": [], "out_of_memory": false,
+                "stopped": null})
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
         assert_eq!(answer["bag"], 0);
@@ -11584,7 +11641,7 @@ mod tests {
             before,
             serde_json::json!({"bag": 1, "steps": 0, "nodes": 0, "exact": false,
                 "play": null, "spread": 0.0, "depth": 0, "candidates": [],
-                "endgames": 0, "out_of_memory": false})
+                "endgames": 0, "out_of_memory": false, "stopped": null})
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
         assert_eq!(answer["bag"], 1);
@@ -12027,7 +12084,8 @@ mod tests {
             before,
             serde_json::json!({"bag": 2, "steps": 0, "nodes": 0, "exact": false,
                     "play": null, "spread": 0.0, "depth": 0,
-                    "candidates": [], "endgames": 0, "out_of_memory": false}),
+                    "candidates": [], "endgames": 0, "out_of_memory": false,
+                    "stopped": null}),
             "{name}"
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
@@ -12324,6 +12382,7 @@ mod tests {
     #[test]
     fn an_empty_bags_answer_gives_way_only_to_a_better_one() {
         let answer = |exact: bool, depth: i8, value: f64| EndgameAnswer {
+            stopped: None,
             part: None,
             out_of_memory: false,
             out_of_memory_in: None,
@@ -13896,6 +13955,7 @@ mod tests {
                 "play",
                 "spread",
                 "steps",
+                "stopped",
                 "value"
             ]
         );

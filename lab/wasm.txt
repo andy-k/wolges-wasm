@@ -1173,6 +1173,11 @@ The answer:
   out_of_memory_in: given only with out_of_memory: "moves" when the cap refused
     room for an empty bag's moves, and "draws" when it stopped the draws that
     draws_of asked for.
+  stopped: what stopped the last step's search short of the game's end, the
+    depth every search asks for: "time" when its ms ran out, "memory" when
+    out_of_memory; null when the answer is exact (searched to the end) or no
+    step has solved. Given in a brief answer too. depth above is the depth the
+    search finished.
 
 Each candidate:
 
@@ -1181,6 +1186,8 @@ Each candidate:
     half; with an empty bag, 1, 0.5, or 0 by the lead it ends with.
   value: its gain, in points, as the answer's value is the answer's play's.
   deals: with tiles in the bag, the deals its value counts.
+  won: with tiles in the bag, of those deals, how many it wins, a tie counting
+    half: win times deals; for a cut candidate, the most it can win.
   draws: given only for draws_of's candidate: for each way the tiles may lie
     (with one tile in the bag, each tile it may be), an object of tiles, the
     bag's tiles; count, the deals that give them; value, the play's gain then;
