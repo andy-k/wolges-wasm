@@ -1750,7 +1750,9 @@ struct SimNewRequest {
     endgame_search: Option<SimEndgameSearch>,
     #[serde(deserialize_with = "nullable")]
     emptying_search: Option<SimEmptyingSearch>,
-    exact_emptying: bool, // emptying plays valued over every deal
+    exact_emptying: bool,           // emptying plays valued over every deal
+    opponent_unknown: Vec<Vec<u8>>, // words it never forms
+    random_arm: bool,               // also rolled with a random rack
 }
 
 // a rollout's endgame searched once its bag is empty, plies deep (1 or more),
@@ -1967,6 +1969,8 @@ struct SimCandidate {
     first_iter: u64,
     wins: Vec<f64>,
     equities: Vec<f64>,
+    random_wins: Vec<f64>,     // the random arm's chances to win
+    random_equities: Vec<f64>, // and its equities
     objective: stats::Stats,
     equity: stats::Stats,
     spread: stats::Stats,
@@ -2000,6 +2004,23 @@ struct Sim {
     rows: Vec<(f64, f64, f64, f64, f64, usize)>,
     played: Vec<simmer::PlyPlayed>,
     memory: Option<endgame::MemoryLimit>, // the sim's cap
+    theirs: Option<TheirLexicon>,
+    random: Option<RandomArm>,
+    random_rows: Vec<(f64, f64)>, // the random arm's scratch: win, equity
+}
+
+// the lexicon the opponent knows (sim_new's opponent_unknown), and the move
+// generator its moves are found by
+struct TheirLexicon {
+    kwg: std::sync::Arc<CachedKwg>,
+    generator: Movegen,
+}
+
+// a sim's arm with the opponent's rack random (sim_new's random_arm): its
+// simmer, prepared as the sim's is but for what the opponent holds
+struct RandomArm {
+    simmer: simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
+    pristine: game_state::GameState,
 }
 
 // a sim's cap of max_memory_mb, read as an endgame's is
@@ -2047,15 +2068,22 @@ fn iteration_seed(seed: u64, iteration: u64) -> u64 {
 fn rollout(
     simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     game_config: &game_config::GameConfig,
-    graphs: &'_ movegen::Vocab<kwg::Node24>,
+    (graphs, theirs): (&'_ movegen::Vocab<kwg::Node24>, Option<&mut TheirLexicon>),
     klv: &Klv,
     play: &movegen::Play,
     challenged_off: bool,
 ) -> Result<(f64, i32, f64, i32, i32), String> {
-    let game_ended = if challenged_off {
-        simmer.simulate_lean_challenged_off(game_config, graphs, klv)
-    } else {
-        simmer.simulate_lean(game_config, graphs, klv, play)
+    let game_ended = match theirs {
+        Some(theirs) => simmer.simulate_lean_knowing(
+            game_config,
+            (graphs, &movegen::Vocab::bare(&theirs.kwg.kwg)),
+            &mut theirs.generator,
+            klv,
+            play,
+            challenged_off,
+        ),
+        None if challenged_off => simmer.simulate_lean_challenged_off(game_config, graphs, klv),
+        None => simmer.simulate_lean(game_config, graphs, klv, play),
     }
     .map_err(wolges_err)?;
     let final_spread = simmer.final_equity_spread().map_err(wolges_err)?;
@@ -2199,23 +2227,34 @@ impl Sim {
             // wolges's move_picker gives it
             if self.simmer.exact_emptying() {
                 let graphs = &movegen::Vocab::bare(&self.kwg.kwg);
-                for candidate in &self.candidates {
-                    if candidate.state != SimState::Running
-                        || candidate.challenged_off
-                        || !simmer::may_empty(&self.pristine, &candidate.play)
-                        || self.simmer.exact_row(&candidate.play).is_some()
-                    {
-                        continue;
+                let arms = std::iter::once((&mut self.simmer, &self.pristine))
+                    .chain((self.random.as_mut()).map(|arm| (&mut arm.simmer, &arm.pristine)));
+                for (simmer, pristine) in arms {
+                    for candidate in &self.candidates {
+                        if candidate.state != SimState::Running
+                            || candidate.challenged_off
+                            || !simmer::may_empty(pristine, &candidate.play)
+                            || simmer.exact_row(&candidate.play).is_some()
+                        {
+                            continue;
+                        }
+                        let play = &candidate.play;
+                        let (game_config, klv) = (&self.game_config, &self.klv.klv);
+                        let theirs = &mut self.theirs;
+                        simmer
+                            .value_every_deal(game_config, pristine, play, |simmer| {
+                                let (objective, spread, win, _, _) = rollout(
+                                    simmer,
+                                    game_config,
+                                    (graphs, theirs.as_mut()),
+                                    klv,
+                                    play,
+                                    false,
+                                )?;
+                                Ok((objective, spread, win))
+                            })
+                            .map_err(wolges_err)?;
                     }
-                    let play = &candidate.play;
-                    let (game_config, klv) = (&self.game_config, &self.klv.klv);
-                    self.simmer
-                        .value_every_deal(game_config, &self.pristine, play, |simmer| {
-                            let (objective, spread, win, _, _) =
-                                rollout(simmer, game_config, graphs, klv, play, false)?;
-                            Ok((objective, spread, win))
-                        })
-                        .map_err(wolges_err)?;
                 }
             }
             self.simmer.restore_prepared(&self.pristine);
@@ -2256,7 +2295,7 @@ impl Sim {
                 let (objective, spread, win, points, leaves) = rollout(
                     &mut self.simmer,
                     &self.game_config,
-                    graphs,
+                    (graphs, self.theirs.as_mut()),
                     &self.klv.klv,
                     &candidate.play,
                     candidate.challenged_off,
@@ -2280,6 +2319,46 @@ impl Sim {
                     num_plies,
                 ));
             }
+            self.random_rows.clear();
+            if !refused && let Some(arm) = &mut self.random {
+                arm.simmer.begin_within(memory.clone());
+                arm.simmer.restore_prepared(&arm.pristine);
+                arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
+                arm.simmer
+                    .prepare_iteration(Some(move_picker::stratum_at(self.seed, sim_iter)))
+                    .map_err(wolges_err)?;
+                for candidate in &mut self.candidates {
+                    if candidate.state != SimState::Running {
+                        continue;
+                    }
+                    if !room(&mut candidate.random_wins, candidate.first_iter)
+                        || !room(&mut candidate.random_equities, candidate.first_iter)
+                        || endgame::room_in(memory.as_ref(), &mut self.random_rows, 1).is_err()
+                    {
+                        refused = true;
+                        break;
+                    }
+                    if !candidate.challenged_off
+                        && let Some(Some(row)) = arm.simmer.exact_row(&candidate.play)
+                    {
+                        self.random_rows.push((row.win_rate, row.equity));
+                        continue;
+                    }
+                    let (_, spread, win, _, _) = rollout(
+                        &mut arm.simmer,
+                        &self.game_config,
+                        (graphs, self.theirs.as_mut()),
+                        &self.klv.klv,
+                        &candidate.play,
+                        candidate.challenged_off,
+                    )?;
+                    if arm.simmer.out_of_memory() {
+                        refused = true;
+                        break;
+                    }
+                    self.random_rows.push((win, simmer::spread_points(spread)));
+                }
+            }
             if refused
                 || !(self.candidates.iter_mut())
                     .filter(|c| c.state == SimState::Running)
@@ -2293,6 +2372,7 @@ impl Sim {
                 break;
             }
             let mut row = self.rows.iter();
+            let mut random_row = self.random_rows.iter();
             let mut at = 0;
             for candidate in &mut self.candidates {
                 if candidate.state != SimState::Running {
@@ -2306,6 +2386,12 @@ impl Sim {
                 candidate.wins.push(win);
                 candidate.equities.resize(len, f64::NAN);
                 candidate.equities.push(equity);
+                if let Some(&(win, equity)) = random_row.next() {
+                    candidate.random_wins.resize(len, f64::NAN);
+                    candidate.random_wins.push(win);
+                    candidate.random_equities.resize(len, f64::NAN);
+                    candidate.random_equities.push(equity);
+                }
                 candidate.objective.update(objective);
                 candidate.equity.update(equity);
                 candidate.spread.update(points);
@@ -2349,7 +2435,18 @@ impl Sim {
         Ok(stepped)
     }
 
-    fn report(&self, stepped: u64, against: Option<usize>, compact: bool) -> SimReport<'_> {
+    // prune_z: the step's, to tell a paired change beyond the noise by
+    fn report(
+        &self,
+        stepped: u64,
+        against: Option<usize>,
+        compact: bool,
+        prune_z: Option<f64>,
+    ) -> SimReport<'_> {
+        let running = (self.candidates.iter())
+            .filter(|c| c.state == SimState::Running)
+            .count();
+        let noise_z = prune_z.map(|z| move_picker::z_among(z, running));
         let weight = self.simmer.win_prob_weightage();
         let other = against.and_then(|i| self.candidates.get(i));
         // every ply of the sim's is reported, one no rollout has reached yet
@@ -2364,6 +2461,7 @@ impl Sim {
         SimReport {
             iterations: self.iterations,
             out_of_memory: self.out_of_memory,
+            noise_z: noise_z.filter(|_| self.random.is_some()),
             stepped,
             candidates: SimCandidatesJson {
                 candidates: &self.candidates,
@@ -2374,6 +2472,8 @@ impl Sim {
                 other,
                 turn: usize::from(self.game_state.turn),
                 num_players: usize::from(self.game_config.num_players()),
+                random: self.random.is_some(),
+                noise_z,
             },
         }
     }
@@ -2390,6 +2490,8 @@ struct SimCandidatesJson<'a> {
     other: Option<&'a SimCandidate>,
     turn: usize, // the player to move
     num_players: usize,
+    random: bool,         // the sim has a random arm
+    noise_z: Option<f64>, // prune_z split over those running
 }
 
 impl serde::Serialize for SimCandidatesJson<'_> {
@@ -2400,7 +2502,29 @@ impl serde::Serialize for SimCandidatesJson<'_> {
                 .then(|| self.simmer.exact_row(&c.play))
                 .flatten()
                 .flatten();
+            let paired = |mine: &[f64], random: &[f64]| {
+                let diff = move_picker::paired_difference(mine, c.first_iter, random, c.first_iter);
+                let n = diff.count();
+                let error = if n > 0.0 {
+                    (diff.variance() / n).sqrt()
+                } else {
+                    0.0
+                };
+                let change = diff.mean();
+                let z = (error > 0.0).then(|| change / error);
+                SimPairedChange {
+                    n: n as u64,
+                    change,
+                    error,
+                    z,
+                    beyond: self.noise_z.map(|noise| z.is_some_and(|z| z.abs() > noise)),
+                }
+            };
             SimCandidateReport {
+                random: self.random.then(|| SimRandomArm {
+                    win: paired(&c.wins, &c.random_wins),
+                    equity: paired(&c.equities, &c.random_equities),
+                }),
                 exact: exact.is_some(),
                 deals: exact.map(|row| row.deals),
                 lost: exact.map(|row| row.lost),
@@ -2661,6 +2785,29 @@ struct SimCandidateReport<'a> {
     lost: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tied: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    random: Option<SimRandomArm>, // less the random arm's, paired
+}
+
+// a candidate's chance to win and equity, the sim's less the random arm's
+#[derive(serde::Serialize)]
+struct SimRandomArm {
+    win: SimPairedChange,
+    equity: SimPairedChange,
+}
+
+// a paired difference: over the n iterations both arms rolled it out, its mean
+// change, that mean's standard error, their quotient (none where the error is
+// 0), and, where the step gave a prune_z, whether that quotient is past it
+// split over the candidates running
+#[derive(serde::Serialize)]
+struct SimPairedChange {
+    n: u64,
+    change: f64,
+    error: f64,
+    z: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beyond: Option<bool>,
 }
 
 // sim_step's answer: the sim's iterations in all and in this step, and its
@@ -2672,6 +2819,8 @@ struct SimReport<'a> {
     candidates: SimCandidatesJson<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     out_of_memory: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    noise_z: Option<f64>, // prune_z split over the candidates running
 }
 
 // a new sim's handle
@@ -2683,6 +2832,8 @@ pub fn sim_new(req_str: String) -> Result<u32, JsValue> {
 fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let req = serde_json::from_str::<SimNewRequest>(req_str).map_err(err_to_str)?;
     let policy = rollout_policy(&req)?;
+    // the random arm's own, alike
+    let random_policy = req.random_arm.then(|| rollout_policy(&req)).transpose()?;
     let Tables {
         kwg,
         klv,
@@ -2847,6 +2998,71 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         )
         .map_err(wolges_err)?;
     let pristine = simmer.prepared_state().clone();
+    // the arm whose opponent holds a random rack: prepared as the sim is, but
+    // with nothing known or kept of the opponent's rack
+    let random = if let Some(random_policy) = random_policy {
+        let mut arm = simmer::Simmer::with_generator(
+            &game_config,
+            game_config.own_generator()?,
+            random_policy,
+        )
+        .map_err(wolges_err)?;
+        arm.prepare(
+            &game_config,
+            &game_state,
+            &simmer::SimChoices {
+                num_sim_plies: req.plies.unwrap_or(usize::MAX),
+                report_win_prob: true,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: req.opponents_pass,
+            },
+        )
+        .map_err(wolges_err)?;
+        let pristine = arm.prepared_state().clone();
+        Some(RandomArm {
+            simmer: arm,
+            pristine,
+        })
+    } else {
+        None
+    };
+    // the lexicon the opponent knows: the sim's graph pruned for the board,
+    // without the words it does not know
+    let theirs = if req.opponent_unknown.is_empty() {
+        None
+    } else {
+        // the words taken as given: one the lexicon lacks matches nothing
+        let unknown = (req.opponent_unknown.iter())
+            .map(|word| word[..].into())
+            .collect::<Vec<bites::Bites>>();
+        let empty_klv = Klv::empty().map_err(wolges_err)?;
+        let (mut words, mut builder) = (Vec::new(), build::Builder::default());
+        let bytes = prune::pruned_bytes_without(
+            &mut *game_config.lend()?,
+            &movegen::BoardSnapshot::new(
+                &game_state.board_tiles,
+                &game_config,
+                &movegen::Vocab::bare(&kwg.kwg),
+                &empty_klv,
+            ),
+            memory.as_ref(),
+            &mut words,
+            &mut builder,
+            &unknown,
+        )
+        .map_err(wolges_err)?
+        .ok_or(OUT_OF_MEMORY)?;
+        let mut graph = kwg::Kwg(Vec::new());
+        if endgame::room_in(memory.as_ref(), &mut graph.0, (bytes.len() / 4).max(2)).is_err() {
+            return Err(OUT_OF_MEMORY.into());
+        }
+        graph.refill_from_bytes(bytes).map_err(wolges_err)?;
+        Some(TheirLexicon {
+            kwg: std::sync::Arc::new(CachedKwg::new(graph)),
+            generator: game_config.own_generator()?,
+        })
+    };
     let sim = Sim {
         shortlist,
         game_config,
@@ -2865,6 +3081,9 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         rows: Vec::new(),
         played: Vec::new(),
         memory,
+        theirs,
+        random,
+        random_rows: Vec::new(),
     };
 
     let mut sims = SIMS.lock().map_err(err_to_str)?;
@@ -5080,8 +5299,8 @@ fn do_sim_step(handle: u32, req_str: &str, now: impl Fn() -> f64) -> Result<Stri
     let stepped = sim.step(iterations, pruning, || {
         deadline.is_some_and(|deadline| now() >= deadline)
     })?;
-    try_json_kept(&sim.game_config, &sim.report(stepped, against, req.compact))?
-        .ok_or_else(|| OUT_OF_MEMORY.into())
+    let report = sim.report(stepped, against, req.compact, req.prune_z);
+    try_json_kept(&sim.game_config, &report)?.ok_or_else(|| OUT_OF_MEMORY.into())
 }
 
 const STANDING_ABSENT: u8 = 0;
@@ -5226,6 +5445,8 @@ impl Sim {
                     leaves: stats::Stats::new(),
                     win: stats::Stats::new(),
                     plies: Vec::new(),
+                    random_wins: Vec::new(),
+                    random_equities: Vec::new(),
                 })
             }
             (CandidateChange::Of(SimChange::Remove), Some(at)) => {
@@ -5610,6 +5831,21 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             None => {}
         }
         let opponents_pass = sim.simmer.opponents_pass();
+        if let Some(arm) = &mut sim.random {
+            arm.simmer
+                .prepare(
+                    &sim.game_config,
+                    &arm.pristine,
+                    &simmer::SimChoices {
+                        num_sim_plies: sim.plies.unwrap_or(usize::MAX),
+                        report_win_prob: true,
+                        kept_leaves: &[],
+                        packed: &[],
+                        opponents_pass,
+                    },
+                )
+                .map_err(wolges_err)?;
+        }
         sim.simmer
             .prepare(
                 &sim.game_config,
@@ -5624,7 +5860,7 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             )
             .map_err(wolges_err)?;
     }
-    serde_json::to_string(&sim.report(0, None, false)).map_err(err_to_str)
+    serde_json::to_string(&sim.report(0, None, false, None)).map_err(err_to_str)
 }
 
 fn do_sim_free(handle: u32) -> Result<(), String> {
@@ -7938,6 +8174,7 @@ mod tests {
                 "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
                 "max_memory_mb": null, "pruned": false, "positional": null,
                 "endgame_search": null, "emptying_search": null, "exact_emptying": false,
+                "opponent_unknown": [], "random_arm": false,
             }),
             given,
         )
@@ -10318,6 +10555,8 @@ mod tests {
             leaves: stats::Stats::new(),
             win: stats::Stats::new(),
             plies: Vec::new(),
+            random_wins: Vec::new(),
+            random_equities: Vec::new(),
         };
         wins.iter().for_each(|&win| candidate.win.update(win));
         (equities.iter()).for_each(|&equity| candidate.equity.update(equity));
@@ -10632,6 +10871,109 @@ mod tests {
         let err = do_sim_compare(one, two, r#"{"prune_z":2.0}"#).unwrap_err();
         assert!(err.contains("freed"), "{err}");
         do_sim_free(one).unwrap();
+    }
+
+    // an opponent that knows none of the lexicon's words places no tile in a
+    // rollout, so its plies score nothing, while the mover's do; a word of a
+    // tile outside the alphabet is refused
+    #[test]
+    fn a_sims_opponent_never_plays_a_word_it_does_not_know() {
+        let lexicon = "tiny-sim-unknown";
+        tiny_lexicon(lexicon);
+        let every = [
+            [A, T].to_vec(),
+            vec![T, A],
+            vec![A, S],
+            vec![E, S],
+            vec![E, T],
+            vec![C, A, T],
+            vec![A, C, T],
+            vec![C, A, T, S],
+            vec![S, C, A, T],
+            vec![A, C, T, S],
+            vec![E, A, T],
+            vec![A, T, E],
+            vec![T, E, A],
+            vec![E, T, A],
+            vec![E, A, T, S],
+            vec![S, E, A, T],
+            vec![T, E, A, S],
+            vec![S, A, T],
+            vec![S, E, T],
+        ];
+        let request = |unknown: &str| {
+            sim_new_request(&format!(
+                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4,"seed":7,"opponent_unknown":{unknown}}}"#,
+                cat_board()
+            ))
+        };
+        let sim = do_sim_new(&request(&serde_json::to_string(&every).unwrap())).unwrap();
+        do_sim_add(sim, &format!("[{PASS}]")).unwrap();
+        let answer = step(sim, r#"{"iterations":20,"prune":false}"#);
+        let plies = answer["candidates"][0]["plies"].as_array().unwrap();
+        let mut mover_scored = 0.0;
+        for ply in plies {
+            let score = ply["score"]["mean"].as_f64().unwrap();
+            if ply["player"] == 1 {
+                assert_eq!(score, 0.0, "{ply}");
+            } else {
+                mover_scored += score;
+            }
+        }
+        assert!(mover_scored > 0.0, "{answer}");
+        do_sim_free(sim).unwrap();
+    }
+
+    // with random_arm, each candidate is also rolled out with the opponent's
+    // rack random, paired by iteration: where nothing of that rack is known,
+    // the two arms are one, so every change is 0, of no error, and no z; the
+    // step's prune_z, split over the candidates running, is said as noise_z
+    #[test]
+    fn a_sims_random_arm_pairs_each_candidate_with_itself() {
+        let lexicon = "tiny-sim-random-arm";
+        tiny_lexicon(lexicon);
+        let request = |known: &str| {
+            sim_new_request(&format!(
+                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7,"random_arm":true,"known":{known}}}"#,
+                cat_board()
+            ))
+        };
+        let sim = do_sim_new(&request("[]")).unwrap();
+        do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
+        let answer = step(sim, r#"{"iterations":12,"prune":false,"prune_z":2.0}"#);
+        // the split as the answer's JSON carries it
+        let noise_z = serde_json::to_string(&move_picker::z_among(2.0, 2)).unwrap();
+        let noise_z = serde_json::from_str::<f64>(&noise_z).unwrap();
+        assert_eq!(answer["noise_z"].as_f64(), Some(noise_z), "{answer}");
+        for c in answer["candidates"].as_array().unwrap() {
+            for stat in ["win", "equity"] {
+                let paired = &c["random"][stat];
+                assert_eq!(paired["n"], 12, "{c}");
+                assert_eq!(paired["change"], 0.0, "{c}");
+                assert_eq!(paired["error"], 0.0, "{c}");
+                assert!(paired["z"].is_null() && paired["beyond"] == false, "{c}");
+            }
+        }
+        do_sim_free(sim).unwrap();
+        // with tiles known, the arms differ, each pair on the same iteration
+        let sim = do_sim_new(&request(&format!("[{S},{E}]"))).unwrap();
+        do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
+        let answer = step(sim, r#"{"iterations":12,"prune":false}"#);
+        assert!(answer.get("noise_z").is_none(), "{answer}");
+        for c in answer["candidates"].as_array().unwrap() {
+            let paired = &c["random"]["equity"];
+            assert_eq!(paired["n"], 12, "{c}");
+            assert!(paired.get("beyond").is_none(), "{c}");
+        }
+        do_sim_free(sim).unwrap();
+        // without the arm, no candidate says it
+        let sim =
+            do_sim_new(&request("[]").replace(r#""random_arm":true"#, r#""random_arm":false"#))
+                .unwrap();
+        do_sim_add(sim, &format!("[{PASS}]")).unwrap();
+        let answer = step(sim, r#"{"iterations":1,"prune":false}"#);
+        assert!(answer["candidates"][0].get("random").is_none(), "{answer}");
+        do_sim_free(sim).unwrap();
     }
 
     // each ply names the player playing it, the players taking turns from the

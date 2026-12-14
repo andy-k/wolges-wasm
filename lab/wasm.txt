@@ -766,6 +766,20 @@ of sim_new:
     being dealt (by what the opponent holds, above), and that value is the
     candidate's on every iteration, in place of the rack each iteration deals.
     False, as before this field, rolls it out on the iteration's deal.
+  opponent_unknown: array of words, required; [] for none, as before this
+    field. Words the opponent is taken not to know, each an array of tiles
+    from 1 up, letters only (a letter a blank makes is its letter's tile): no
+    move of the opponent's in a rollout forms one, as its main word or across.
+    The sim makes the opponent a lexicon of its own, the words of the sim's
+    lexicon the board can still take less these (as a pruned lexicon is
+    made); under a cap without room for it, sim_new throws out_of_memory. A
+    rollout's endgame search (endgame_search) values both sides by the sim's
+    whole lexicon. The words are taken as given.
+  random_arm: true or false, required; false, as before this field. With
+    true, each iteration also rolls every running candidate out with the
+    opponent dealt a rack at random from the tiles unseen, nothing known or
+    kept of it, on the iteration's own seed, so that each candidate's two
+    rollouts of an iteration pair (each candidate's random field below).
 
 The player to move holds rack. The opponent is dealt a full rack from the tiles
 unseen, or all of them when fewer, and the bag holds the rest.
@@ -835,6 +849,8 @@ The answer:
   out_of_memory: true, given only when the sim has run out of memory. It then
     runs no more iterations. Under max_memory_mb the step's rollouts grow
     within the cap; an iteration refused room is not counted.
+  noise_z: given only for a sim with random_arm, when the step gives prune_z:
+    prune_z split over the candidates still running, as pruning splits it.
 
 Each candidate:
 
@@ -880,6 +896,13 @@ Each candidate:
   lost, tied: given only when exact: of those racks, how many the player to
     move ends the game behind on, and level on; the rest it wins. Each rack
     counts once, whatever its chance.
+  random: given only for a sim with random_arm: the candidate with the
+    opponent's rack as the sim holds it less with it random, on the iterations
+    both arms rolled it out, in win and in equity, each an object of n, those
+    iterations; change, the mean of the paired differences; error, that mean's
+    standard error, the root of their variance over n; z, change over error, or
+    null where error is 0; and beyond, given only with noise_z, true when z is
+    past noise_z either way.
 
 sim_step throws out_of_memory where its answer does not fit.
 
