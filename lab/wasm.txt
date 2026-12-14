@@ -275,7 +275,7 @@ sim_new, sim_set, threats, and threats_new take what the opponent holds in
 three fields. kept and inferred never both give leaves; known with either keeps
 only the leaves, or an inference's racks, holding the known tiles, or the known
 tiles alone when none of weight above 0 does. The opponent is the player after
-the one to move, in a game of any number of seats.
+the one to move, in a game of any number of players.
 
   known: rack, required. Tiles the opponent is known to hold; [] for none.
   kept: array of weighted leaves, required. Leaves the opponent may have kept,
@@ -603,7 +603,12 @@ and threats_new:
     listing of the plays included; no limit if null. threats_new does not read
     it.
   seed: whole number from 0 to 2^64 - 1, or null, required. The seed of the
-    racks drawn when the time runs out; a random one if null.
+    racks drawn when the time runs out; a random one if null. The call takes
+    JSON text, and any whole number from 0 to 2^64 - 1 is read exactly from
+    that text. The 2^53 limit is only a JavaScript Number's: a page that builds
+    the JSON with JSON.stringify from a Number passes seeds up to 2^53 exactly
+    (a larger one is rounded before the text is made); one that writes the
+    digits itself (from a BigInt, say) can pass the whole range.
   square: [row, col] or null, required. List only the plays that place a tile
     on that square; null for every play. A square off the board is refused.
 
@@ -719,8 +724,8 @@ of sim_new:
   board: board, required.
   lexicon, leave, rules: strings, required.
   scores: array of whole numbers, required. Each player's score, in points,
-    seat 0 first: one for each player, each within 2147483 points.
-  turn: whole number, required. The seat to move: 0 or 1.
+    player 0 first: one for each player, each within 2147483 points.
+  turn: whole number, required. The player to move: 0 or 1.
   zero_turns: whole number from 0 to 65535, required. The scoreless turns in a
     row so far.
   pass_turns: whole number from 0 to 65535, required. The passes in a row so
@@ -732,7 +737,12 @@ of sim_new:
   opponents_pass: true or false, required. Every player but the one to move
     passes on each of its turns in a rollout; with false, they play.
   seed: whole number from 0 to 2^64 - 1, or null, required. The seed the
-    rollouts' draws come from; a random one if null.
+    rollouts' draws come from; a random one if null. The call takes JSON text,
+    and any whole number from 0 to 2^64 - 1 is read exactly from that text. The
+    2^53 limit is only a JavaScript Number's: a page that builds the JSON with
+    JSON.stringify from a Number passes seeds up to 2^53 exactly (a larger one
+    is rounded before the text is made); one that writes the digits itself
+    (from a BigInt, say) can pass the whole range.
   part, parts: whole numbers, required. For a sim run in parts, which part of
     how many this is; part is below parts; 0 and 1 for a sim run whole.
   max_memory_mb: whole number or null, required. A cap on memory while the sim
@@ -840,14 +850,15 @@ both, and answers how its candidates stand. The request:
     on, in place of the one before; null, the cap stays as it was.
 
 When the step prunes, each running candidate behind the leader is pruned,
-unless it is pinned: it is no longer rolled out, and its rollouts stay. The leader is, of the running
-candidates, the won one of the highest equity where any game is won, the one of
-the highest equity where every game is lost, and otherwise the one of the
-highest chance to win. A candidate is behind when its difference from the
-leader, on the iterations both ran, which must number 2 or more, stays below 0
-at the top of its interval of prune_z standard errors split over the candidates
-still running, taken as Student's t for those iterations: its difference in the
-chance to win, or in equity where both games are won or both lost.
+unless it is pinned: it is no longer rolled out, and its rollouts stay. The
+leader is, of the running candidates, the won one of the highest equity where
+any game is won, the one of the highest equity where every game is lost, and
+otherwise the one of the highest chance to win. A candidate is behind when its
+difference from the leader, on the iterations both ran, which must number 2 or
+more, stays below 0 at the top of its interval of prune_z standard errors split
+over the candidates still running, taken as Student's t for those iterations:
+its difference in the chance to win, or in equity where both games are won or
+both lost.
 
 The answer:
 
@@ -921,11 +932,11 @@ sim_step throws out_of_memory where its answer does not fit.
 
 sim_add(handle, plays), sim_remove(handle, plays), sim_pause(handle, plays),
 sim_resume(handle, plays), sim_pin(handle, plays), and sim_unpin(handle, plays)
-change a sim's candidates between steps. plays is a JSON array of sim plays. Every play is checked first, as play_score checks
-one, and a play that is no play on the position refuses the whole call, the
-message naming it, as in: plays[1]: word is not whole word. A word the lexicon
-lacks stands, as a phony no one challenged would. A play challenged off with a
-bonus is refused.
+change a sim's candidates between steps. plays is a JSON array of sim plays.
+Every play is checked first, as play_score checks one, and a play that is no
+play on the position refuses the whole call, the message naming it, as in:
+plays[1]: word is not whole word. A word the lexicon lacks stands, as a phony
+no one challenged would. A play challenged off with a bonus is refused.
 
   sim_add: plays not in the sim join it, running, rolled out from the next
     iteration on. A play already in the sim stays as it is.
@@ -957,16 +968,16 @@ one tile is one candidate whichever way it is written.
 sim_add_ids(handle, ids), sim_remove_ids(handle, ids), sim_pause_ids(handle,
 ids), sim_resume_ids(handle, ids), sim_pin_ids(handle, ids), and
 sim_unpin_ids(handle, ids) do as sim_add, sim_remove, sim_pause, sim_resume,
-sim_pin, and sim_unpin do, for the plays named by ids, a Uint32Array of ids in the sim's
-shortlist. Each answers a Uint8Array with one byte for each id, in the order
-given, saying where its play stood before the change: 0 absent, 1 running, 2
-paused, or 3 pruned. Every id is checked first. A sim with no shortlist is
-refused ("no shortlist attached"), and an id the shortlist lacks refuses the
-whole call ("shortlist move 9: none such"). A play named by id is the same
-candidate as the same play given to sim_add, if that one was neither challenged
-off nor given a bonus, and from then on it is known by its id. A play added by
-id has its static equity on the sim's position. Each throws out_of_memory where
-its answer or the sim's new candidates do not fit.
+sim_pin, and sim_unpin do, for the plays named by ids, a Uint32Array of ids in
+the sim's shortlist. Each answers a Uint8Array with one byte for each id, in
+the order given, saying where its play stood before the change: 0 absent, 1
+running, 2 paused, or 3 pruned. Every id is checked first. A sim with no
+shortlist is refused ("no shortlist attached"), and an id the shortlist lacks
+refuses the whole call ("shortlist move 9: none such"). A play named by id is
+the same candidate as the same play given to sim_add, if that one was neither
+challenged off nor given a bonus, and from then on it is known by its id. A
+play added by id has its static equity on the sim's position. Each throws
+out_of_memory where its answer or the sim's new candidates do not fit.
 
 sim_set(handle, request) changes a live sim's plies or what the opponent holds.
 The results so far stay, and the change counts from the next iteration on. The
@@ -1082,9 +1093,9 @@ that rack (known, below) always on it. The request:
   rack: rack, required, 1 to 7 tiles, and 7 when the bag holds a tile.
   board: board, required.
   lexicon, rules: strings, required.
-  scores: array of 2 whole numbers, required. Each seat's score, in points,
-    seat 0 first; each, and their difference, within 2147483 points.
-  turn: whole number, required. The seat to move: 0 or 1.
+  scores: array of 2 whole numbers, required. Each player's score, in
+    points, player 0 first; each, and their difference, within 2147483 points.
+  turn: whole number, required. The player to move: 0 or 1.
   zero_turns, pass_turns: whole numbers from 0 to 65535, required. The
     scoreless turns and the passes in a row so far.
   max_memory_mb: whole number or null, required. A cap on memory while the
@@ -1114,7 +1125,7 @@ that rack (known, below) always on it. The request:
     is the share of the bag orders it wins.
   exchanges: array of 2 whole numbers, each 0 or more, or null, required; read
     while the bag holds a tile, and not null where below says so. The exchanges
-    each seat has made, seat 0 first.
+    each player has made, player 0 first.
   known: rack, required; read while the bag holds a tile. Tiles the opponent
     is known to hold; [] for none.
   warm_from: endgame handle or null, required. A live endgame of the same rules
