@@ -1247,13 +1247,19 @@ The answer:
   win: with tiles in the bag, the share of the ways the tiles may lie that the
     play wins, a tie counting half; left out with value.
   candidates: with tiles in the bag, every play the search valued, the best
-    first. With an empty bag, the first moves first_moves_ms valued, the best
-    first; left out before, and left out again by a later step whose solve
-    gives a new answer, unless a step or endgame_prioritize has given the
-    endgame a priority (above).
+    first, then every play it has yet to value, in the order it will value
+    them, each with win, value, won, and bag_orders_won null. With an empty
+    bag, the first moves first_moves_ms valued, the best first; left out
+    before, and left out again by a later step whose solve gives a new answer,
+    unless a step or endgame_prioritize has given the endgame a priority
+    (above).
   endgames: with tiles in the bag, the endgames searched.
   moves: with tiles in the bag, [valued, of]: the moves the pass under way has
     valued, of all it values; left out before the search began.
+  depth_in_progress: with tiles in the bag, the depth of the pass under way,
+    the one moves counts (127 for a pass to the game's end), while depth is
+    the deepest pass finished; null before the search began and once it is
+    done. Given in a brief answer too.
   part: [k, n], given only for a part of more than one.
   out_of_memory: true when max_memory_mb stopped the step short of exact or
     refused it room, so that the search has no room to go on; false otherwise.
@@ -1270,11 +1276,21 @@ Each candidate:
 
   play: the play.
   win: the share of the ways the tiles may lie that it wins, a tie counting
-    half; with an empty bag, 1, 0.5, or 0 by the lead it ends with.
-  value: its gain, in points, as the answer's value is the answer's play's.
+    half; with an empty bag, 1, 0.5, or 0 by the lead it ends with; null for a
+    play not yet valued.
+  value: its gain, in points, as the answer's value is the answer's play's;
+    null for a play not yet valued.
   deals: with tiles in the bag, the deals its value counts.
   won: with tiles in the bag, of those deals, how many it wins, a tie counting
-    half: win times deals; for a cut candidate, the most it can win.
+    half: win times deals; for a cut candidate, the most it can win; null for
+    a play not yet valued.
+  bag_orders: with tiles in the bag, the bag orders, the orders the bag's tiles
+    may be drawn in over those deals: deals times the orders of each deal's
+    bag, every tile told apart.
+  bag_orders_won: with tiles in the bag, of those bag orders, how many it wins,
+    a tie counting half, so a whole or half number (wins N of M bag orders, M
+    being bag_orders); for a cut candidate, the most it can win; null for a
+    play not yet valued.
   draws: given only for draws_of's candidate: for each way the tiles may lie
     (with one tile in the bag, each tile it may be), an object of tiles, the
     bag's tiles; count, the deals that give them; value, the play's gain then;

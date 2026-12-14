@@ -6360,6 +6360,8 @@ struct EndgameBrief<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     moves: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    depth_in_progress: Option<Option<i8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<[usize; 2]>,
     out_of_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6397,7 +6399,7 @@ struct EndgameBagDraw {
 #[derive(serde::Serialize)]
 struct EndgameCandidate {
     play: kibitzer::JsonPlay,
-    win: f64,
+    win: Option<f64>,
     value: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     draws: Option<Vec<EndgameBagDraw>>,
@@ -6405,7 +6407,15 @@ struct EndgameCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     deals: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    won: Option<f64>, // of those, the deals it wins, a tie counted half
+    won: Option<Option<f64>>, // of those, the deals won, a tie counted half
+    // with two or more in the bag, the bag orders, the orders the bag may be
+    // drawn in over those deals (EndgameSolver's PegBagProgress::bag_orders),
+    // and of those, the bag orders it wins, a tie counted half (null until
+    // valued)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won: Option<Option<f64>>,
     // with draws_of: the rows its whole draws hold (draws_range pages them)
     #[serde(skip_serializing_if = "Option::is_none")]
     draws_total: Option<usize>,
@@ -6474,6 +6484,11 @@ struct EndgameAnswer {
     endgames: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     moves: Option<[usize; 2]>,
+    // with tiles in the bag, the depth of the pass under way, which moves
+    // counts (127 for a pass to the end); null before the search began and
+    // once it is done
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_in_progress: Option<Option<i8>>,
     // the part of the search it is, k of n (endgame_new's part)
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<[usize; 2]>,
@@ -6717,20 +6732,49 @@ impl Endgame {
             return Vec::new();
         };
         let (_, deals) = progress.splits();
+        let bag_orders = progress.bag_orders();
         let from = places.start;
-        let mut listed = (progress.answer_moves(places).iter())
+        // the moves valued, best first, then those not yet valued, each with
+        // its win, value, and wins null
+        let valued_total = progress.answer_total();
+        // their places in the range, counted from the first of them
+        let unvalued =
+            places.start.saturating_sub(valued_total)..places.end.saturating_sub(valued_total);
+        // each valued move's bag orders won a whole or half count, rounded so
+        // from the share's sum
+        let mut listed = (progress.answer_moves(places.clone()).iter())
             .map(|valued| EndgameCandidate {
                 play: (&valued.play).into(),
-                win: valued.win_pct,
+                win: Some(valued.win_pct),
                 value: (valued.expected_margin).map(|margin| points(margin) - lead),
                 draws: None,
                 deals: Some(deals),
-                won: Some(valued.win_pct * deals as f64),
+                won: Some(Some(valued.win_pct * deals as f64)),
+                bag_orders: Some(bag_orders),
+                bag_orders_won: Some(Some(
+                    (valued.win_pct * bag_orders as f64 * 2.0).round() / 2.0,
+                )),
                 draws_total: None,
                 exact: valued.exact,
                 cut: valued.cut,
             })
             .collect::<Vec<_>>();
+        let unvalued = (progress.answer_unvalued())
+            .skip(unvalued.start)
+            .take(unvalued.len());
+        listed.extend(unvalued.map(|play| EndgameCandidate {
+            play: play.into(),
+            win: None,
+            value: None,
+            draws: None,
+            deals: Some(deals),
+            won: Some(None),
+            bag_orders: Some(bag_orders),
+            bag_orders_won: Some(None),
+            draws_total: None,
+            exact: false,
+            cut: false,
+        }));
         if let Some((at, draws, rows)) = draws
             && let Some(candidate) = at.checked_sub(from).and_then(|at| listed.get_mut(at))
         {
@@ -6767,7 +6811,7 @@ impl Endgame {
         let Some(progress) = &self.peg_bag else {
             return page_json(&mut self.answer, range);
         };
-        let total = progress.answer_total();
+        let total = progress.answer_total() + progress.answer_unvalued().count();
         let [from, to] = range.map(|at| at.min(total));
         let places = from..to.max(from);
         let (inside, outside) = match draws {
@@ -7042,6 +7086,7 @@ impl Endgame {
                 candidates: Some(Vec::new()),
                 endgames: Some(endgames),
                 moves: progress.moves().map(|(valued, of)| [valued, of]),
+                depth_in_progress: Some(progress.depth_under_way()),
             }
         } else {
             let mut racks = [Vec::new(), Vec::new()];
@@ -7109,6 +7154,7 @@ impl Endgame {
                 candidates: None,
                 endgames: None,
                 moves: None,
+                depth_in_progress: None,
             }
         };
         self.table = Some(solver.take_table());
@@ -7194,17 +7240,19 @@ impl Endgame {
                 let spread = lead + value;
                 Some(EndgameCandidate {
                     play: (&first.play).into(),
-                    win: if spread > 0.0 {
+                    win: Some(if spread > 0.0 {
                         1.0
                     } else if spread < 0.0 {
                         0.0
                     } else {
                         0.5
-                    },
+                    }),
                     value: Some(value),
                     draws: None,
                     deals: None,
                     won: None,
+                    bag_orders: None,
+                    bag_orders_won: None,
                     draws_total: None,
                     exact: first.exact,
                     cut: false,
@@ -7635,6 +7683,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
             candidates: in_bag.then(Vec::new),
             endgames: in_bag.then_some(0),
             moves: None,
+            depth_in_progress: in_bag.then_some(None),
         },
     };
 
@@ -7854,6 +7903,7 @@ fn do_endgame_step(
             win: a.win,
             endgames: a.endgames,
             moves: a.moves,
+            depth_in_progress: a.depth_in_progress,
             part: a.part,
             out_of_memory: a.out_of_memory,
             out_of_memory_in: a.out_of_memory_in,
@@ -12318,7 +12368,8 @@ mod tests {
             before,
             serde_json::json!({"bag": 1, "steps": 0, "nodes": 0, "exact": false,
                 "play": null, "spread": 0.0, "depth": 0, "candidates": [],
-                "endgames": 0, "out_of_memory": false, "stopped": null})
+                "endgames": 0, "out_of_memory": false, "depth_in_progress": null,
+                "stopped": null})
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
         assert_eq!(answer["bag"], 1);
@@ -12762,7 +12813,7 @@ mod tests {
             serde_json::json!({"bag": 2, "steps": 0, "nodes": 0, "exact": false,
                     "play": null, "spread": 0.0, "depth": 0,
                     "candidates": [], "endgames": 0, "out_of_memory": false,
-                    "stopped": null}),
+                    "depth_in_progress": null, "stopped": null}),
             "{name}"
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
@@ -13078,6 +13129,7 @@ mod tests {
             candidates: None,
             endgames: None,
             moves: None,
+            depth_in_progress: None,
         };
         let held = answer(false, 3, 5.0);
         assert!(held.gives_way_to(&answer(false, 4, -9.0)), "deeper");
