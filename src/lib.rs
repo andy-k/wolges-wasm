@@ -6402,6 +6402,13 @@ struct EndgameCandidate {
     bag_orders: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bag_orders_won: Option<Option<f64>>,
+    // under a reply model (adversarial, cooperative), both walked at once: of
+    // the bag orders, those it wins under each, a tie counted half (null until
+    // valued)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won_adversarial: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won_cooperative: Option<Option<f64>>,
     // with draws_of: the rows its whole draws hold (draws_range pages them)
     #[serde(skip_serializing_if = "Option::is_none")]
     draws_total: Option<usize>,
@@ -6537,6 +6544,7 @@ struct Endgame {
     finished: Option<(i8, equity::Equity)>, // an empty bag's deepest pass done, its value
     nodes: u64,                             // the nodes an empty bag's steps searched
     answer: EndgameAnswer,
+    orders: Vec<endgame::PegOrderResults>, // walked since the last step
 }
 
 impl EndgameAnswer {
@@ -6742,6 +6750,75 @@ impl Endgame {
         found.map_err(wolges_err)
     }
 
+    // with tiles in the bag, a play's results over the grouped bag orders of
+    // its class at (EndgameSolver::peg_orders), walked on from those walked
+    // before since the last step, on the table earlier steps kept, under the
+    // memory cap
+    fn bag_orders(
+        &mut self,
+        play: &movegen::Play,
+        at: std::ops::Range<usize>,
+        clock: endgame::Clock,
+        memory: fn() -> usize,
+        time: Option<std::time::Duration>,
+    ) -> Result<(usize, bool), String> {
+        let cap = self.cap(memory);
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("endgame_bag_orders: only with tiles in the bag".into());
+        };
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            return Err(OUT_OF_MEMORY.into());
+        };
+        if let Some(table) = self.table.take()
+            && solver.give_table(table).is_err()
+        {
+            return Err("endgame: its table belongs to other tables".into());
+        }
+        let limits = endgame::Limits {
+            time,
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let kept = (self.orders.iter()).position(|kept| kept.play.as_ref() == Some(play));
+        let kept = kept.unwrap_or_else(|| {
+            self.orders.push(endgame::PegOrderResults::NONE);
+            self.orders.len() - 1
+        });
+        let began = clock();
+        let found = solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]);
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        // stopped short of the orders asked: by the time asked (an order's
+        // solve it stopped refused too), the orders walked kept and the rest
+        // unwalked, else by the cap
+        let capped = self.max_memory.is_some_and(|bytes| memory() >= bytes);
+        let timed_out = time.is_some_and(|time| clock().saturating_sub(began) >= time);
+        let found = match found {
+            Err(_) if timed_out && !capped => Ok(false),
+            found => found,
+        };
+        match found.map_err(wolges_err)? {
+            true => Ok((kept, false)),
+            false if time.is_some() && !capped => Ok((kept, true)),
+            false => Err(OUT_OF_MEMORY.into()),
+        }
+    }
+
+    // the play at a place in the answer's candidates (listed's order): the
+    // moves valued, best first, then the rest
+    fn candidate(&self, index: usize) -> Option<movegen::Play> {
+        let progress = self.peg_bag.as_ref()?;
+        let valued = progress.answer_total();
+        if index < valued {
+            let found = progress.answer_moves(index..index + 1);
+            return found.first().map(|valued| valued.play.clone());
+        }
+        progress.answer_unvalued().nth(index - valued).cloned()
+    }
+
     // with tiles in the bag, the answer's candidates at the places given, best
     // first, from the search; with two or more, the one at the place draws
     // names takes those draws, of so many rows
@@ -6756,6 +6833,7 @@ impl Endgame {
         };
         let (_, deals) = progress.splits();
         let bag_orders = progress.bag_orders();
+        let replies = progress.walks_both_replies();
         let from = places.start;
         // the moves valued, best first, then those not yet valued, each with
         // its win, value, and wins null
@@ -6777,6 +6855,16 @@ impl Endgame {
                 bag_orders_won: Some(Some(
                     (valued.win_pct * bag_orders as f64 * 2.0).round() / 2.0,
                 )),
+                bag_orders_won_adversarial: replies.then_some(
+                    valued
+                        .adversarial_won_halves
+                        .map(|halves| halves as f64 / 2.0),
+                ),
+                bag_orders_won_cooperative: replies.then_some(
+                    valued
+                        .cooperative_won_halves
+                        .map(|halves| halves as f64 / 2.0),
+                ),
                 draws_total: None,
                 exact: valued.exact,
                 cut: valued.cut,
@@ -6794,6 +6882,8 @@ impl Endgame {
             won: Some(None),
             bag_orders: Some(bag_orders),
             bag_orders_won: Some(None),
+            bag_orders_won_adversarial: replies.then_some(None),
+            bag_orders_won_cooperative: replies.then_some(None),
             draws_total: None,
             exact: false,
             cut: false,
@@ -7041,6 +7131,8 @@ impl Endgame {
         memory: fn() -> usize,
         priority: &[movegen::Play],
     ) -> Result<(), String> {
+        // the bag orders walked go with the search they were walked on
+        self.orders.clear();
         if matches!(self.running, Some(None)) {
             return Ok(());
         }
@@ -7276,6 +7368,8 @@ impl Endgame {
                     won: None,
                     bag_orders: None,
                     bag_orders_won: None,
+                    bag_orders_won_adversarial: None,
+                    bag_orders_won_cooperative: None,
                     draws_total: None,
                     exact: first.exact,
                     cut: false,
@@ -7689,6 +7783,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         solver: None,
         finished: None,
         nodes: 0,
+        orders: Vec::new(),
         answer: EndgameAnswer {
             stopped: None,
             part: req.part.filter(|&[_, n]| n > 1),
@@ -8068,6 +8163,191 @@ fn do_endgame_line(
         },
     };
     serde_json::to_string(&answer).map_err(err_to_str)
+}
+
+// the tiles a play plays: a placement's on the board, an exchange's thrown
+// back, none for a pass
+fn tiles_played(play: &movegen::Play) -> usize {
+    match play {
+        movegen::Play::Place { word, .. } => word.iter().filter(|&&tile| tile != 0).count(),
+        movegen::Play::Exchange { tiles } => tiles.len(),
+    }
+}
+
+// endgame_bag_orders's request, read by hand: plays, by their places in the
+// last answer's candidates; from, the first grouped bag order of the page; and
+// count, how many of them (null: to the end). A field missing or of another
+// type is refused as serde_json refuses one, at the request's end
+fn bag_orders_request(req_str: &str) -> Result<BagOrdersAsked, String> {
+    let req = serde_json::from_str::<serde_json::Value>(req_str).map_err(err_to_str)?;
+    // where serde_json points: the request's last character
+    let end = req_str.trim_end();
+    let line = end.matches('\n').count() + 1;
+    let column = end.len() - end.rfind('\n').map_or(0, |at| at + 1);
+    let refused = |message: String| format!("Error({message:?}, line: {line}, column: {column})");
+    let field =
+        |name: &str| (req.get(name)).ok_or_else(|| refused(format!("missing field `{name}`")));
+    let read = |e: serde_json::Error| refused(e.to_string());
+    let plays = serde_json::from_value::<Vec<usize>>(field("plays")?.clone()).map_err(read)?;
+    let from = serde_json::from_value::<usize>(field("from")?.clone()).map_err(read)?;
+    let count = serde_json::from_value::<Option<usize>>(field("count")?.clone()).map_err(read)?;
+    let ms = match serde_json::from_value::<Option<f64>>(field("ms")?.clone()).map_err(read)? {
+        Some(ms) if ms >= 0.0 && ms.is_finite() => Some(ms),
+        Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+        None => None,
+    };
+    Ok((plays, from, count, ms))
+}
+
+// an endgame_bag_orders request: the plays' places, the page's first order and
+// how many, and the most milliseconds to walk (none: no limit)
+type BagOrdersAsked = (Vec<usize>, usize, Option<usize>, Option<f64>);
+
+// which bag orders each play asked wins: classes, one for each count of tiles
+// played among the plays asked (tiles, total, and the page asked of its
+// grouped orders, each its groups and the told-apart orders it stands for),
+// and plays (index, tiles, and over the page, results and margins; under a
+// reply model, both walked at once, each model's too)
+#[wasm_bindgen]
+pub fn endgame_bag_orders(handle: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_endgame_bag_orders(
+        handle,
+        &req_str,
+        page_clock,
+        page_memory,
+    )?)
+}
+
+fn do_endgame_bag_orders(
+    handle: u32,
+    req_str: &str,
+    clock: endgame::Clock,
+    memory: fn() -> usize,
+) -> Result<String, String> {
+    let (plays, from, count, ms) = bag_orders_request(req_str)?;
+    let started = clock();
+    let mut stopped = false;
+    let mut endgames = ENDGAMES.lock().map_err(err_to_str)?;
+    let endgame = endgames
+        .live
+        .get_mut(&handle)
+        .ok_or_else(|| no_endgame(handle))?;
+    if endgame.peg_bag.is_none() {
+        return Err("endgame_bag_orders: only with tiles in the bag".into());
+    }
+    // the answer's two lists, written as they are made, in the frozen order of
+    // their fields
+    let (mut classes, mut played) = (String::new(), String::new());
+    let mut listed = Vec::new();
+    for &index in &plays {
+        let play = (endgame.candidate(index))
+            .ok_or_else(|| format!("plays: no candidate {index} in the last answer"))?;
+        let tiles = tiles_played(&play);
+        let Some(progress) = endgame.peg_bag.as_mut() else {
+            return Err("endgame_bag_orders: only with tiles in the bag".into());
+        };
+        let class = progress.draw_class(&play);
+        let total = progress.class_count(class);
+        let from = from.min(total);
+        let to = count.map_or(total, |count| from.saturating_add(count).min(total));
+        if !listed.contains(&tiles) {
+            listed.push(tiles);
+            if !classes.is_empty() {
+                classes.push(',');
+            }
+            classes.push_str(&format!(r#"{{"tiles":{tiles},"total":{total},"orders":["#));
+            let mut first_order = true;
+            progress.class_orders(class, from, |at, first, rest, told, deals| {
+                if at >= to {
+                    return false;
+                }
+                if !first_order {
+                    classes.push(',');
+                }
+                first_order = false;
+                classes.push_str(r#"{"groups":["#);
+                let mut groups = 0;
+                let mut group = |tiles: &[u8]| {
+                    if groups > 0 {
+                        classes.push(',');
+                    }
+                    groups += 1;
+                    classes.push('[');
+                    for (i, tile) in tiles.iter().enumerate() {
+                        if i > 0 {
+                            classes.push(',');
+                        }
+                        classes.push_str(&tile.to_string());
+                    }
+                    classes.push(']');
+                };
+                if !first.is_empty() {
+                    group(first);
+                }
+                for tile in rest {
+                    group(std::slice::from_ref(tile));
+                }
+                let count = told.saturating_mul(deals);
+                classes.push_str(&format!(r#"],"count":{count}}}"#));
+                true
+            });
+            classes.push_str("]}");
+        }
+        // the time asked less what the plays before took, the walk stopped
+        // once it is spent
+        let spent = clock().saturating_sub(started);
+        let time =
+            ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0).saturating_sub(spent));
+        let (kept, stop) = endgame.bag_orders(&play, from..to, clock, memory, time)?;
+        stopped |= stop;
+        let results = &endgame.orders[kept];
+        if !played.is_empty() {
+            played.push(',');
+        }
+        played.push_str(&format!(r#"{{"index":{index},"tiles":{tiles},"results":""#));
+        played.extend(
+            results.outcomes[from..to]
+                .iter()
+                .map(|&outcome| outcome as char),
+        );
+        played.push_str(r#"","margins":["#);
+        for (i, &lead) in results.leads[from..to].iter().enumerate() {
+            if i > 0 {
+                played.push(',');
+            }
+            let margin = points(equity::Equity::new(lead));
+            played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
+        }
+        played.push(']');
+        // under a reply model, each model's results and margins too
+        let progress = endgame.peg_bag.as_ref();
+        if progress.is_some_and(|progress| progress.walks_both_replies()) {
+            for (name, model) in [
+                ("adversarial", &results.adversarial),
+                ("cooperative", &results.cooperative),
+            ] {
+                played.push_str(&format!(r#","results_{name}":""#));
+                played.extend(
+                    model.outcomes[from..to]
+                        .iter()
+                        .map(|&outcome| outcome as char),
+                );
+                played.push_str(&format!(r#"","margins_{name}":["#));
+                for (i, &lead) in model.leads[from..to].iter().enumerate() {
+                    if i > 0 {
+                        played.push(',');
+                    }
+                    let margin = points(equity::Equity::new(lead));
+                    played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
+                }
+                played.push(']');
+            }
+        }
+        played.push('}');
+    }
+    Ok(format!(
+        r#"{{"classes":[{classes}],"plays":[{played}],"stopped":{stopped}}}"#
+    ))
 }
 
 // an endgame let go, with its table and the tables it holds
@@ -12892,6 +13172,163 @@ mod tests {
             endgame_of("tiny-end-parts", &rack, &others, more).unwrap_err(),
             "part: k below n, found 2 of 2"
         );
+    }
+
+    // endgame_bag_orders: each play's class lists its grouped bag orders once,
+    // their counts summing to bag_orders, the orders a play wins (a tie half)
+    // being bag_orders_won where its win is the share of orders it wins (the
+    // determinized and reply models), and a page is the whole list's part;
+    // endgame_line of a play's first order ends as its result says
+    #[test]
+    fn an_endgames_bag_orders_list_each_grouped_order_once() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        for model in ["determinized", "adversarial", "cooperative"] {
+            let more = format!(r#","model":"{model}","exchanges":[0,0],"cuts":false"#);
+            let handle = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
+            let answer = endgame_step(handle, r#"{"ms":null}"#);
+            let candidates = answer["candidates"].as_array().unwrap();
+            let plays = (0..candidates.len()).collect::<Vec<_>>();
+            let asked = |plays: &[usize], from: usize, count: Option<usize>| {
+                let count = count.map_or("null".to_string(), |count| count.to_string());
+                let req =
+                    format!(r#"{{"plays":{plays:?},"from":{from},"count":{count},"ms":null}}"#);
+                report(&do_endgame_bag_orders(handle, &req, frozen, held_bytes).unwrap())
+            };
+            let all = asked(&plays, 0, None);
+            let classes = all["classes"].as_array().unwrap();
+            for (i, played) in all["plays"].as_array().unwrap().iter().enumerate() {
+                assert_eq!(played["index"], i);
+                let class = (classes.iter())
+                    .find(|class| class["tiles"] == played["tiles"])
+                    .unwrap();
+                let orders = class["orders"].as_array().unwrap();
+                let results = played["results"].as_str().unwrap().as_bytes();
+                assert_eq!(orders.len(), class["total"].as_u64().unwrap() as usize);
+                assert_eq!(results.len(), orders.len(), "{model} {i}");
+                assert_eq!(played["margins"].as_array().unwrap().len(), orders.len());
+                let (mut counted, mut won) = (0, 0.0);
+                for (order, &result) in orders.iter().zip(results) {
+                    let count = order["count"].as_u64().unwrap();
+                    counted += count;
+                    won += match result {
+                        b'W' => count as f64,
+                        b'T' => count as f64 / 2.0,
+                        _ => 0.0,
+                    };
+                }
+                let candidate = &candidates[i];
+                assert_eq!(counted, candidate["bag_orders"].as_u64().unwrap());
+                let listed = candidate["bag_orders_won"].as_f64().unwrap();
+                assert!((won - listed).abs() < 1e-9, "{model} {i}: {won} {listed}");
+                // under a reply model each model's results too, and its orders
+                // won (a tie half) as the candidate says, exactly
+                if model != "determinized" {
+                    for name in ["adversarial", "cooperative"] {
+                        let field = |what: &str| played[format!("{what}_{name}")].clone();
+                        let results = field("results").as_str().unwrap().as_bytes().to_vec();
+                        assert_eq!(results.len(), orders.len(), "{model} {i} {name}");
+                        let margins = field("margins").as_array().unwrap().len();
+                        assert_eq!(margins, orders.len(), "{model} {i} {name}");
+                        let won = (orders.iter().zip(&results))
+                            .map(|(order, &result)| {
+                                let count = order["count"].as_u64().unwrap() as f64;
+                                match result {
+                                    b'W' => count,
+                                    b'T' => count / 2.0,
+                                    _ => 0.0,
+                                }
+                            })
+                            .sum::<f64>();
+                        let listed = candidate[format!("bag_orders_won_{name}")].as_f64();
+                        assert_eq!(listed, Some(won), "{model} {i} {name}");
+                    }
+                }
+                // the first order's line
+                let order = (orders[0]["groups"].as_array().unwrap().iter())
+                    .flat_map(|group| group.as_array().unwrap().clone())
+                    .collect::<Vec<_>>();
+                let req = serde_json::json!({
+                    "play": candidate["play"],
+                    "order": order,
+                    "ms": null,
+                });
+                let line = do_endgame_line(handle, &req.to_string(), frozen, held_bytes);
+                let line = report(&line.unwrap());
+                let outcome = match results[0] {
+                    b'W' => "win",
+                    b'T' => "draw",
+                    _ => "loss",
+                };
+                assert_eq!(line["outcome"], outcome, "{model} {i}");
+            }
+            // its fields in the frozen order, and a request's field missing or
+            // of another type refused as serde_json refuses one
+            let raw = do_endgame_bag_orders(
+                handle,
+                r#"{"plays":[0],"from":0,"count":1,"ms":null}"#,
+                frozen,
+                held_bytes,
+            )
+            .unwrap();
+            for shape in [
+                r#"{"classes":[{"tiles":"#,
+                r#","total":"#,
+                r#","orders":[{"groups":[["#,
+                r#"],"count":"#,
+                r#"]}],"plays":[{"index":0,"tiles":"#,
+                r#","results":""#,
+                r#"","margins":["#,
+                r#"]}],"stopped":false}"#,
+            ] {
+                assert!(raw.contains(shape), "{raw}");
+            }
+            // a page of the first play's
+            let page = asked(&[0], 1, Some(1));
+            let whole = all["plays"][0]["results"].as_str().unwrap();
+            assert_eq!(page["plays"][0]["results"], whole[1..2]);
+            let class = &page["classes"][0];
+            let listed = (classes.iter())
+                .find(|listed| listed["tiles"] == class["tiles"])
+                .unwrap();
+            assert_eq!(class["orders"][0], listed["orders"][1]);
+            do_endgame_free(handle).unwrap();
+        }
+    }
+
+    // endgame_bag_orders walks within the ms asked: past it, the orders not
+    // yet walked read "?" (margin 0) and the answer says stopped; asked again
+    // with none, the walk goes on to every order, as a walk never stopped
+    // gives
+    #[test]
+    fn an_endgames_bag_orders_stop_at_the_time_asked_and_go_on() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let more = r#","model":"determinized","exchanges":[0,0],"cuts":false"#;
+        let asked = |handle: u32, ms: &str, clock: endgame::Clock| {
+            let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
+            report(&do_endgame_bag_orders(handle, &req, clock, held_bytes).unwrap())
+        };
+        let whole = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
+        endgame_step(whole, r#"{"ms":null}"#);
+        let all = asked(whole, "null", frozen);
+        assert_eq!(all["stopped"], false, "{all}");
+        let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
+        endgame_step(handle, r#"{"ms":null}"#);
+        let part = asked(handle, "1", ticking);
+        assert_eq!(part["stopped"], true, "{part}");
+        let played = &part["plays"][0];
+        let results = played["results"].as_str().unwrap();
+        assert!(results.contains('?'), "{part}");
+        let margins = played["margins"].as_array().unwrap();
+        for (result, margin) in results.chars().zip(margins) {
+            assert!(result != '?' || margin == 0.0, "{part}");
+        }
+        let rest = asked(handle, "null", frozen);
+        assert_eq!(rest["stopped"], false, "{rest}");
+        assert_eq!(rest["plays"], all["plays"]);
+        do_endgame_free(whole).unwrap();
+        do_endgame_free(handle).unwrap();
     }
 
     // two tiles in the bag: the answer is wolges's own search of the position

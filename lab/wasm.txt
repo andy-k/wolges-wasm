@@ -79,7 +79,8 @@ its handle, a whole number, and later calls name it:
     sim_pin, sim_unpin, sim_set, and the id calls (sim_add_ids and the
     others); stepped by sim_step; compared by sim_compare; freed by sim_free.
   endgame: made by endgame_new; stepped by endgame_step; ordered by
-    endgame_prioritize; a play's line for one order of the bag given by
+    endgame_prioritize; the bag orders its plays win given by
+    endgame_bag_orders; a play's line for one order of the bag given by
     endgame_line; its table taken by a later endgame_new (warm_from); freed by
     endgame_free.
   shortlist: made by shortlist_new; added to by shortlist_add; read by
@@ -1359,6 +1360,45 @@ answers. The answer:
 
 endgame_line refuses an endgame with an empty bag and a play that does not
 fit.
+
+endgame_bag_orders(handle, request) gives which bag orders each play asked
+wins. A play that plays k tiles (an exchange: the tiles it throws back; a
+pass: none) draws min(k, bag) of them at once, so its orders are grouped:
+with ABC in the bag, every two-tile play's orders are [AB]C, [AC]B, and
+[BC]A, each standing for its told-apart orders (here 2 each, 6 in all). The
+plays of one k share one list of grouped orders, listed once: each deal's in
+turn, by the tiles drawn first in tile order, then by the rest in tile order.
+The request:
+
+  plays: array of whole numbers, required: the plays' places in the last
+    answer's candidates.
+  from: whole number, 0 or more, required: the first grouped order of the
+    page.
+  count: whole number or null, required: how many grouped orders the page
+    holds; null, to the end.
+  ms: number, 0 or more, or null, required: the most milliseconds the orders
+    are walked within, over all the plays asked; null for no limit.
+
+The answer:
+
+  classes: array of objects, one for each k among the plays asked: tiles, k;
+    total, the grouped orders in all; and orders, the page: each an object of
+    groups, an array of arrays of tiles in drawing order (the tiles drawn
+    first together, then each tile after on its own), and count, the
+    told-apart orders it stands for over its deal's deals. The counts of all
+    a class's orders sum to bag_orders.
+  plays: array of objects, one for each play asked: index, its place; tiles,
+    its k; results, a string of a letter for each order of the page, "W",
+    "T", or "L", its outcome there under the endgame's model; and margins,
+    array of numbers, the mover's lead at the game's end on each, in points;
+    an order not walked yet reads "?", its margin 0.
+  stopped: true when ms ran out before every order asked was walked; asked
+    again, the walk goes on from where it stopped.
+
+The orders are walked as far as the page asks, on the endgame's table, and
+kept until the next step; it changes nothing a step answers. It throws
+out_of_memory where the cap stops it, and refuses an endgame with an empty
+bag and a place that names no candidate.
 
 endgame_prioritize(handle, ids) saves a priority for every later step of an
 endgame: the plays named by ids, a Uint32Array of ids in its shortlist, in that
