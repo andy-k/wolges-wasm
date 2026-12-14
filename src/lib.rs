@@ -1744,6 +1744,66 @@ struct SimNewRequest {
     // the lexicon is already this board's prune (build_kbwg's), taken as it
     // is: never pruned again
     pruned: bool,
+    #[serde(deserialize_with = "nullable")]
+    positional: Option<String>, // PositionalTerm::parse's text
+    #[serde(deserialize_with = "nullable")]
+    endgame_search: Option<SimEndgameSearch>,
+    #[serde(deserialize_with = "nullable")]
+    emptying_search: Option<SimEmptyingSearch>,
+    exact_emptying: bool, // emptying plays valued over every deal
+}
+
+// a rollout's endgame searched once its bag is empty, plies deep (1 or more),
+// only where the bag at the decision held at most most_in_bag tiles (null:
+// wherever it held any), as simmer::EndgameSearch
+#[derive(serde::Deserialize)]
+struct SimEndgameSearch {
+    plies: u8,
+    #[serde(deserialize_with = "nullable")]
+    most_in_bag: Option<usize>,
+}
+
+// a rollout's move while the bag holds a rack's worth or fewer: of the best
+// moves by equity, as many as moves (1 or more), the one worth the most, one
+// emptying the bag valued by a search plies deep (1 or more), as
+// simmer::EmptyingSearch
+#[derive(serde::Deserialize)]
+struct SimEmptyingSearch {
+    moves: usize,
+    plies: u8,
+}
+
+// the rollout policy a sim_new request asks for, each part checked
+fn rollout_policy(req: &SimNewRequest) -> Result<simmer::RolloutPolicy, String> {
+    let positional = match &req.positional {
+        Some(text) => {
+            Some(move_picker::PositionalTerm::parse(text).map_err(|e| format!("positional: {e}"))?)
+        }
+        None => None,
+    };
+    let endgame_search = match &req.endgame_search {
+        Some(search) => Some(simmer::EndgameSearch {
+            plies: std::num::NonZeroU8::new(search.plies)
+                .ok_or("endgame_search: plies must be 1 or more")?,
+            most_in_bag: search.most_in_bag,
+        }),
+        None => None,
+    };
+    let emptying_search = match &req.emptying_search {
+        Some(search) => Some(simmer::EmptyingSearch {
+            moves: std::num::NonZeroUsize::new(search.moves)
+                .ok_or("emptying_search: moves must be 1 or more")?,
+            plies: std::num::NonZeroU8::new(search.plies)
+                .ok_or("emptying_search: plies must be 1 or more")?,
+        }),
+        None => None,
+    };
+    Ok(simmer::RolloutPolicy {
+        positional,
+        endgame_search,
+        emptying_search,
+        exact_emptying: req.exact_emptying,
+    })
 }
 
 // a field the request must give, null among the values it may take
@@ -1934,7 +1994,7 @@ struct Sim {
     out_of_memory: bool,
     // a step's scratch, kept from step to step: each running candidate's
     // rollout, and the plies the rollouts played
-    rows: Vec<(f64, i32, f64, i32, i32, usize)>,
+    rows: Vec<(f64, f64, f64, f64, f64, usize)>,
     played: Vec<simmer::PlyPlayed>,
     memory: Option<endgame::MemoryLimit>, // the sim's cap
 }
@@ -2129,6 +2189,30 @@ impl Sim {
                 self.out_of_memory = true;
                 break;
             }
+            // a running candidate emptying the bag, valued over every rack the
+            // opponent can hold once, takes that value each iteration, as
+            // wolges's move_picker gives it
+            if self.simmer.exact_emptying() {
+                let graphs = &movegen::Vocab::bare(&self.kwg.kwg);
+                for candidate in &self.candidates {
+                    if candidate.state != SimState::Running
+                        || candidate.challenged_off
+                        || !simmer::may_empty(&self.pristine, &candidate.play)
+                        || self.simmer.exact_row(&candidate.play).is_some()
+                    {
+                        continue;
+                    }
+                    let play = &candidate.play;
+                    let (game_config, klv) = (&self.game_config, &self.klv.klv);
+                    self.simmer
+                        .value_every_deal(game_config, &self.pristine, play, |simmer| {
+                            let (objective, spread, win, _, _) =
+                                rollout(simmer, game_config, graphs, klv, play, false)?;
+                            Ok((objective, spread, win))
+                        })
+                        .map_err(wolges_err)?;
+                }
+            }
             self.simmer.restore_prepared(&self.pristine);
             let sim_iter = (self.part + 1).wrapping_add(self.parts.wrapping_mul(iteration - 1));
             self.simmer.reseed(iteration_seed(self.seed, sim_iter));
@@ -2143,6 +2227,25 @@ impl Sim {
             let graphs = &movegen::Vocab::bare(&self.kwg.kwg);
             for candidate in &self.candidates {
                 if candidate.state != SimState::Running {
+                    continue;
+                }
+                if !candidate.challenged_off
+                    && let Some(Some(row)) = self.simmer.exact_row(&candidate.play)
+                {
+                    if endgame::room_in(memory.as_ref(), &mut self.rows, 1).is_err() {
+                        refused = true;
+                        break;
+                    }
+                    // its value is the same each iteration, and no rollout
+                    // plays a ply
+                    self.rows.push((
+                        row.objective,
+                        row.equity,
+                        row.win_rate,
+                        row.points,
+                        row.leaves,
+                        0,
+                    ));
                     continue;
                 }
                 let (objective, spread, win, points, leaves) = rollout(
@@ -2163,8 +2266,14 @@ impl Sim {
                     break;
                 }
                 self.played.extend_from_slice(&played[..num_plies]);
-                self.rows
-                    .push((objective, spread, win, points, leaves, num_plies));
+                self.rows.push((
+                    objective,
+                    simmer::spread_points(spread),
+                    win,
+                    simmer::spread_points(points),
+                    simmer::spread_points(leaves),
+                    num_plies,
+                ));
             }
             if refused
                 || !(self.candidates.iter_mut())
@@ -2184,10 +2293,9 @@ impl Sim {
                 if candidate.state != SimState::Running {
                     continue;
                 }
-                let Some(&(objective, spread, win, points, leaves, num_plies)) = row.next() else {
+                let Some(&(objective, equity, win, points, leaves, num_plies)) = row.next() else {
                     break;
                 };
-                let equity = simmer::spread_points(spread);
                 let len = (iteration - candidate.first_iter) as usize;
                 candidate.wins.resize(len, f64::NAN);
                 candidate.wins.push(win);
@@ -2195,8 +2303,8 @@ impl Sim {
                 candidate.equities.push(equity);
                 candidate.objective.update(objective);
                 candidate.equity.update(equity);
-                candidate.spread.update(simmer::spread_points(points));
-                candidate.leaves.update(simmer::spread_points(leaves));
+                candidate.spread.update(points);
+                candidate.leaves.update(leaves);
                 candidate.win.update(win);
                 // a ply's stats from the first rollout to reach it on
                 if candidate.plies.len() < num_plies {
@@ -2242,6 +2350,7 @@ impl Sim {
             stepped,
             candidates: SimCandidatesJson {
                 candidates: &self.candidates,
+                simmer: &self.simmer,
                 compact,
                 listed,
                 weight,
@@ -2255,6 +2364,7 @@ impl Sim {
 // where the sim holds it; other: the candidate compared against
 struct SimCandidatesJson<'a> {
     candidates: &'a [SimCandidate],
+    simmer: &'a simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     compact: bool,
     listed: usize,
     weight: f64,
@@ -2263,41 +2373,57 @@ struct SimCandidatesJson<'a> {
 
 impl serde::Serialize for SimCandidatesJson<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.candidates.iter().map(|c| SimCandidateReport {
-            id: c.id.filter(|_| self.compact),
-            static_equity: c.id.filter(|_| self.compact).map(|_| c.static_equity),
-            play: (!self.compact || c.id.is_none()).then(|| kibitzer::JsonPlayRefWithEquity {
-                equity: c.static_equity,
-                play: (&c.play).into(),
-            }),
-            challenged_off: c.challenged_off,
-            state: c.state.name(),
-            pinned: c.pinned,
-            n: c.objective.count() as u64,
-            win: (&c.win).into(),
-            equity: (&c.equity).into(),
-            spread: (&c.spread).into(),
-            leaves: (&c.leaves).into(),
-            objective: (&c.objective).into(),
-            plies: SimPliesJson {
-                plies: &c.plies,
-                listed: self.listed,
-            },
-            against: self.other.map(|other| {
-                let less = |mine: &[f64], others: &[f64]| -> SimCountedStat {
-                    (&move_picker::paired_difference(mine, c.first_iter, others, other.first_iter))
-                        .into()
-                };
-                SimAgainst {
-                    win: less(&c.wins, &other.wins),
-                    equity: less(&c.equities, &other.equities),
-                    objective: (&move_picker::paired_difference_of(
-                        objectives(c, self.weight),
-                        objectives(other, self.weight),
-                    ))
-                        .into(),
-                }
-            }),
+        serializer.collect_seq(self.candidates.iter().map(|c| {
+            // valued over every rack the opponent can hold, where it was
+            let exact = (!c.challenged_off)
+                .then(|| self.simmer.exact_row(&c.play))
+                .flatten()
+                .flatten();
+            SimCandidateReport {
+                exact: exact.is_some(),
+                deals: exact.map(|row| row.deals),
+                lost: exact.map(|row| row.lost),
+                tied: exact.map(|row| row.tied),
+                id: c.id.filter(|_| self.compact),
+                static_equity: c.id.filter(|_| self.compact).map(|_| c.static_equity),
+                play: (!self.compact || c.id.is_none()).then(|| kibitzer::JsonPlayRefWithEquity {
+                    equity: c.static_equity,
+                    play: (&c.play).into(),
+                }),
+                challenged_off: c.challenged_off,
+                state: c.state.name(),
+                pinned: c.pinned,
+                n: c.objective.count() as u64,
+                win: (&c.win).into(),
+                equity: (&c.equity).into(),
+                spread: (&c.spread).into(),
+                leaves: (&c.leaves).into(),
+                objective: (&c.objective).into(),
+                plies: SimPliesJson {
+                    plies: &c.plies,
+                    listed: self.listed,
+                },
+                against: self.other.map(|other| {
+                    let less = |mine: &[f64], others: &[f64]| -> SimCountedStat {
+                        (&move_picker::paired_difference(
+                            mine,
+                            c.first_iter,
+                            others,
+                            other.first_iter,
+                        ))
+                            .into()
+                    };
+                    SimAgainst {
+                        win: less(&c.wins, &other.wins),
+                        equity: less(&c.equities, &other.equities),
+                        objective: (&move_picker::paired_difference_of(
+                            objectives(c, self.weight),
+                            objectives(other, self.weight),
+                        ))
+                            .into(),
+                    }
+                }),
+            }
         }))
     }
 }
@@ -2492,6 +2618,13 @@ struct SimCandidateReport<'a> {
     plies: SimPliesJson<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     against: Option<SimAgainst>,
+    exact: bool, // valued over every deal (exact_emptying)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deals: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tied: Option<usize>,
 }
 
 // sim_step's answer: the sim's iterations in all and in this step, and its
@@ -2513,6 +2646,7 @@ pub fn sim_new(req_str: String) -> Result<u32, JsValue> {
 
 fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let req = serde_json::from_str::<SimNewRequest>(req_str).map_err(err_to_str)?;
+    let policy = rollout_policy(&req)?;
     let Tables {
         kwg,
         klv,
@@ -2655,17 +2789,9 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let seed = req
         .seed
         .unwrap_or_else(|| RNG.with(|rng| rng.borrow_mut().next_u64()));
-    let mut simmer = simmer::Simmer::with_generator(
-        &game_config,
-        game_config.own_generator()?,
-        simmer::RolloutPolicy {
-            positional: None,
-            endgame_search: None,
-            emptying_search: None,
-            exact_emptying: false,
-        },
-    )
-    .map_err(wolges_err)?;
+    let mut simmer =
+        simmer::Simmer::with_generator(&game_config, game_config.own_generator()?, policy)
+            .map_err(wolges_err)?;
     let packed = inferred.map(|inferred| simmer::KeptLeaves {
         player: opponent as u8,
         leaves: inferred.leaves,
@@ -7638,7 +7764,8 @@ mod tests {
             serde_json::json!({
                 "shortlist": null, "known": [], "kept": [], "inferred": null,
                 "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
-                "max_memory_mb": null, "pruned": false,
+                "max_memory_mb": null, "pruned": false, "positional": null,
+                "endgame_search": null, "emptying_search": null, "exact_emptying": false,
             }),
             given,
         )
@@ -10268,6 +10395,47 @@ mod tests {
             do_sim_free(sim).unwrap_err(),
         ] {
             assert!(err.contains("freed"), "{err}");
+        }
+    }
+
+    // with exact_emptying, a candidate emptying the bag is valued over every
+    // rack the opponent can hold, the same each iteration, and says so with
+    // its racks and those it lost or tied; one not emptying it, or the same
+    // sim without the switch, says it is not exact
+    #[test]
+    fn a_sim_values_a_bag_emptying_candidate_over_every_rack() {
+        let lexicon = "tiny-sim-exact";
+        tiny_lexicon(lexicon);
+        let rack = [S, B, D, F, G, H, I];
+        // the opponent holds 7 of these 8 distinct tiles, the bag the other
+        let others = [E, S, B, D, F, G, H, I];
+        let board = late_board(&[&rack[..], &others].concat());
+        for exact_emptying in [true, false] {
+            let sim = do_sim_new(&sim_new_request(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null,"seed":7,"exact_emptying":{exact_emptying}}}"#
+            )))
+            .unwrap();
+            do_sim_add(sim, &format!("[{LATE_CATS},{PASS}]")).unwrap();
+            let answer = step(sim, r#"{"iterations":5,"prune":false}"#);
+            let cats = &answer["candidates"][0];
+            let pass = &answer["candidates"][1];
+            assert_eq!(cats["exact"], exact_emptying, "{cats}");
+            assert_eq!(pass["exact"], false, "{pass}");
+            assert!(pass.get("deals").is_none(), "{pass}");
+            if exact_emptying {
+                assert_eq!(cats["deals"], others.len(), "{cats}");
+                let lost = cats["lost"].as_u64().unwrap();
+                let tied = cats["tied"].as_u64().unwrap();
+                assert!(lost + tied <= others.len() as u64, "{cats}");
+                // the same value each iteration, and no ply rolled out
+                assert_eq!(cats["equity"]["variance"], 0.0, "{cats}");
+                assert_eq!(cats["n"], 5, "{cats}");
+                let plies = cats["plies"].as_array().unwrap();
+                assert!(plies.iter().all(|ply| ply["n"] == 0), "{cats}");
+            } else {
+                assert!(cats.get("deals").is_none(), "{cats}");
+            }
+            do_sim_free(sim).unwrap();
         }
     }
 
@@ -13453,6 +13621,7 @@ mod tests {
             keys_of(candidate),
             [
                 "equity",
+                "exact",
                 "leaves",
                 "n",
                 "objective",

@@ -742,6 +742,30 @@ of sim_new:
     shortlist was made (a name loaded again holds another), and of a rack of
     the same tiles; null for none. A shortlist of another position is refused
     with "shortlist 1: position, rules, or lexicon differ".
+  positional: string or null, required. A positional term added to each
+    rollout move's equity besides its score and leave, as lines of "word letter
+    reach value": a square's word and letter multipliers, how far a play can
+    reach it, and its value in points ("#" starts a comment); a line of
+    another shape is refused, the message starting "positional: ". Null for
+    none, as before this field.
+  endgame_search: object or null, required. {"plies":p,"most_in_bag":m}: once
+    a rollout's bag is empty after its candidate, its endgame is searched p
+    plies deep (1 or more) in place of being played out by static equity, the
+    spread at the end the search finds counted; only where the bag held at
+    most m tiles before the candidate, m a whole number or null for any. Null
+    for no search, as before this field.
+  emptying_search: object or null, required. {"moves":k,"plies":p}: while the
+    bag holds a rack's tiles or fewer, a rollout's player picks among its k
+    best moves by static equity (1 or more) the one worth the most, a move
+    emptying the bag valued by what follows it searched p plies deep (1 or
+    more), any other by its static equity. Null for the best static equity, as
+    before this field.
+  exact_emptying: true or false, required. With true, in a game of two, a
+    candidate placing at least as many tiles as the bag holds is rolled out
+    once on each rack the opponent can hold, each weighed by its chance of
+    being dealt (by what the opponent holds, above), and that value is the
+    candidate's on every iteration, in place of the rack each iteration deals.
+    False, as before this field, rolls it out on the iteration's deal.
 
 The player to move holds rack. The opponent is dealt a full rack from the tiles
 unseen, or all of them when fewer, and the bag holds the rest.
@@ -843,6 +867,15 @@ Each candidate:
   against: given only when the step gives against or against_id: this candidate
     less that one on the iterations both ran, in win, equity, and objective,
     each a statistic with its own n.
+  exact: true when the candidate's value is exact: valued over every rack the
+    opponent can hold (sim_new's exact_emptying). Each iteration then counts
+    that value, so its statistics' variance is 0, and it plays no ply: its
+    plies have n 0. False otherwise, and always for a play challenged off.
+  deals: given only when exact: how many racks the opponent can hold, each
+    rolled out once.
+  lost, tied: given only when exact: of those racks, how many the player to
+    move ends the game behind on, and level on; the rest it wins. Each rack
+    counts once, whatever its chance.
 
 sim_step throws out_of_memory where its answer does not fit.
 
