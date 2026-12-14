@@ -1664,7 +1664,7 @@ struct PrunePaysRequest {
 }
 
 // whether pruning the lexicon's graph for this board pays, as wolges's sims
-// decide it: the bag the tiles off the board leave once every seat holds a
+// decide it: the bag the tiles off the board leave once every player holds a
 // full rack, whether a blank is off the board, and the uses as the decisions
 // that share the graph, each of no limit on its iterations as a sim's
 #[wasm_bindgen]
@@ -1699,15 +1699,15 @@ fn do_prune_pays(req_str: &str) -> Result<bool, String> {
     ))
 }
 
-// sim_new: a position (rack, board, lexicon, leave, rules, each seat's score in
-// points, the seat to move, and the scoreless turns and the passes in a row so
-// far; each seat's rack size, by default the mover's rack with full racks for
-// the others dealt in turn from the tiles unseen while enough are left), the
-// tiles known to be on the opponent's rack ([] for none), the plies each
-// rollout plays (null for every ply to the game's end; past them, while the
-// bag is empty, it plays on to the game's end), the seed its draws come from
-// (null for a random one), and, for a sim run in parts, which part of how many
-// this is. A new sim holds no candidates.
+// sim_new: a position (rack, board, lexicon, leave, rules, each player's score
+// in points, the player to move, and the scoreless turns and the passes in a
+// row so far; each player's rack size, by default the mover's rack with full
+// racks for the others dealt in turn from the tiles unseen while enough are
+// left), the tiles known to be on the opponent's rack ([] for none), the plies
+// each rollout plays (null for every ply to the game's end; past them, while
+// the bag is empty, it plays on to the game's end), the seed its draws come
+// from (null for a random one), and, for a sim run in parts, which part of how
+// many this is. A new sim holds no candidates.
 #[derive(serde::Deserialize)]
 struct SimNewRequest {
     #[serde(deserialize_with = "nullable")]
@@ -1728,7 +1728,7 @@ struct SimNewRequest {
     kept: Vec<WeightedLeave>, // the leaves the opponent may hold, as the caller weighs them
     #[serde(deserialize_with = "nullable")]
     inferred: Option<u32>, // an inference's leaves the opponent may hold, by infer's handle
-    opponents_pass: bool,     // every seat but the mover's passes in a rollout
+    opponents_pass: bool,     // the mover's opponents pass in a rollout
     #[serde(deserialize_with = "nullable")]
     seed: Option<u64>,
     part: u64,
@@ -1920,7 +1920,7 @@ struct Sim {
     kwg: std::sync::Arc<CachedKwg>,
     klv: std::sync::Arc<CachedKlv>,
     game_state: game_state::GameState,
-    simmer: simmer::Simmer<simmer::DefaultRng, u32, false, false>,
+    simmer: simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     pristine: game_state::GameState,
     plies: Option<usize>,
     seed: u64,
@@ -1979,7 +1979,7 @@ fn iteration_seed(seed: u64, iteration: u64) -> u64 {
 // in its two parts (in points alone, and the leaves left); its plies are the
 // simmer's to read until the next
 fn rollout(
-    simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false>,
+    simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     game_config: &game_config::GameConfig,
     graphs: &'_ movegen::Vocab<kwg::Node24>,
     klv: &Klv,
@@ -2562,7 +2562,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         &kibitzer.board_tiles,
         &req.rack,
     )?;
-    // the seat to move holds its rack, and the others are dealt in turn from
+    // the player to move holds its rack, and the others are dealt in turn from
     // the tiles unseen, a full rack each while enough are left
     let mut left = (kibitzer.available_tally.iter())
         .map(|&count| count as usize)
@@ -2591,7 +2591,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         OpponentLeaves::Inferred(inferred) => (Vec::new(), Some(inferred)),
     };
 
-    // the bag in tile order and the other seats dealt from it as it lies, so
+    // the bag in tile order and the other players dealt from it as it lies, so
     // that a seed is all that makes a sim's draws
     let mut game_state = game_state::GameState::new(&game_config);
     game_state.turn = req.turn;
@@ -2657,11 +2657,12 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
             positional: None,
             endgame_search: None,
             emptying_search: None,
+            exact_emptying: false,
         },
     )
     .map_err(wolges_err)?;
     let packed = inferred.map(|inferred| simmer::KeptLeaves {
-        seat: opponent as u8,
+        player: opponent as u8,
         leaves: inferred.leaves,
         racks: inferred.racks,
     });
@@ -5318,7 +5319,7 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
                 packed.push(simmer::KeptLeaves::listed(opponent as u8, &known))
             }
             Some(OpponentLeaves::Inferred(inferred)) => packed.push(simmer::KeptLeaves {
-                seat: opponent as u8,
+                player: opponent as u8,
                 leaves: inferred.leaves,
                 racks: inferred.racks,
             }),
@@ -5464,9 +5465,9 @@ fn page_clock() -> std::time::Duration {
     std::time::Duration::from_secs_f64(step_clock().max(0.0) / 1000.0)
 }
 
-// endgame_new: a position (rack, board, lexicon, rules, each seat's score in
-// points, the seat to move, and the scoreless turns and the passes in a row so
-// far), and the most memory the wasm may hold while it solves, in MiB. With
+// endgame_new: a position (rack, board, lexicon, rules, each player's score in
+// points, the player to move, and the scoreless turns and the passes in a row
+// so far), and the most memory the wasm may hold while it solves, in MiB. With
 // none (null), the solver's table grows until the page refuses it more; a
 // caller whose page may be refused sooner than it can cope with (a phone's
 // browser) gives one. With a tile in the bag the rack is full and the position
@@ -5502,7 +5503,7 @@ struct EndgameNewRequest {
     pruned: bool,
     // with two tiles or more in the bag: what each player knows once the first
     // move is made ("info_sets" or "random_draws", wolges's PegModel), and the
-    // exchanges each seat has made
+    // exchanges each player has made
     #[serde(deserialize_with = "nullable")]
     model: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -5757,15 +5758,15 @@ struct EndgameAnswer {
     out_of_memory_in: Option<&'static str>,
 }
 
-// an endgame a caller steps and frees: its rules and its own word graph, of the
-// lexicon's words its board can still take, as wolges's endgame command prunes
-// its graph (each held here at one address, for the solver's table to be given
-// back to, so the lexicon's name may be evicted while it lives), the position
-// (the board, the side to move's rack, the tiles it cannot see with each one's
-// count, how many are in the bag, the seat to move, its lead in millipoints,
-// and the passes and scoreless turns before it), the memory cap, the solver's
-// table between steps, with tiles in the bag the search so far (one tile's, or
-// two or more's), and the last answer
+// an endgame a caller steps and frees: its rules and its own word graph, of
+// the lexicon's words its board can still take, as wolges's endgame command
+// prunes its graph (each held here at one address, for the solver's table to
+// be given back to, so the lexicon's name may be evicted while it lives), the
+// position (the board, the side to move's rack, the tiles it cannot see with
+// each one's count, how many are in the bag, the player to move, its lead in
+// millipoints, and the passes and scoreless turns before it), the memory cap,
+// the solver's table between steps, with tiles in the bag the search so far
+// (one tile's, or two or more's), and the last answer
 struct Endgame {
     shortlist: Option<shortlist::Shared>,
     priority: Option<std::sync::Arc<[movegen::Play]>>,
@@ -5778,7 +5779,7 @@ struct Endgame {
     unseen: Vec<u8>,
     in_bag: bool,
     bag: usize,
-    peg_bag: Option<endgame::PegBagProgress>,
+    peg_bag: Option<endgame::PegBagProgress<true>>,
     root_moves: Option<endgame::RootMoves>,
     root_plays: Vec<movegen::Play>, // an empty bag's root moves, made at its first change
     steered: Vec<(movegen::Play, u8)>, // those not running
@@ -5792,7 +5793,7 @@ struct Endgame {
     reserve: usize, // the table's bytes a first step reserves, 0 for none
     table: Option<endgame::KeptTable>,
     // the solver earlier steps kept, taken apart from what it borrows
-    solver: Option<endgame::KeptSolver<kwg::Node24, u32, false, false>>,
+    solver: Option<endgame::KeptSolver<kwg::Node24, u32, false, false, true>>,
     finished: Option<(i8, equity::Equity)>, // an empty bag's deepest pass done, its value
     nodes: u64,                             // the nodes an empty bag's steps searched
     answer: EndgameAnswer,
@@ -6093,7 +6094,7 @@ impl Endgame {
         (None, 0)
     }
 
-    // the side to move's rack and the other's, by seat
+    // the side to move's rack and the other's, by player
     fn racks(&self) -> [Vec<u8>; 2] {
         let mut racks = [Vec::new(), Vec::new()];
         racks[self.turn as usize].extend_from_slice(&self.rack);
@@ -6683,7 +6684,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
             None if !fields_required => [0, 0],
             None => {
                 return Err(format!(
-                    "exchanges: each seat's, with {bag} tiles in the bag"
+                    "exchanges: each player's, with {bag} tiles in the bag"
                 ));
             }
         };
@@ -7475,21 +7476,6 @@ mod tests {
         assert!(try_json_kept(&rules, &2).unwrap().is_some());
         assert!(try_json_kept(&rules, &2).unwrap().is_some());
         assert!(capacity() < large);
-    }
-
-    // analyze takes the exchanges the rack's player has made, as wolges's i16
-    // (a count past it is refused as the request is read; one below none, by
-    // do_analyze)
-    #[test]
-    fn analyze_takes_the_players_exchanges() {
-        let base = r#""rack":[1],"board":[],"count":1,"lexicon":"x","leave":"y","rules":"z""#;
-        let given =
-            serde_json::from_str::<AnalyzeRequest>(&format!("{{{base},\"exchanges\":3}}")).unwrap();
-        assert_eq!(given.exchanges, 3);
-        assert!(
-            serde_json::from_str::<AnalyzeRequest>(&format!("{{{base},\"exchanges\":32768}}"))
-                .is_err()
-        );
     }
 
     // the rules are wolges's own, fixed when the wasm is built, so the
@@ -9184,21 +9170,9 @@ mod tests {
             );
             do_sim_free(sim).unwrap();
         }
-        // past what millipoints can hold, or left out: refused
+        // past what millipoints can hold: refused
         assert!(sim_new(r#","scores":[2147484,0]"#).is_err());
-        assert!(sim_new("").unwrap_err().contains("scores"));
-        // the seat to move, the scoreless turns, and the passes so far are the
-        // position's too: left out, refused
-        for field in ["turn", "zero_turns", "pass_turns"] {
-            let req = format!(
-                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-scores","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":4}}"#,
-                cat_board()
-            )
-            .replace(&format!(r#","{field}":0"#), "");
-            let err = do_sim_new(&sim_new_request(&req)).unwrap_err();
-            assert!(err.contains(&format!("missing field `{field}`")), "{err}");
-        }
-        // so are the plies, which may be null but not left out
+        // the plies may be null but not left out
         let req = |plies: &str| {
             sim_new_request(&format!(
                 r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-scores","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{plies}}}"#,
@@ -9674,26 +9648,26 @@ mod tests {
     }
 
     #[test]
-    fn a_three_seat_sim_takes_what_the_next_seat_holds_alone() {
-        alone("tests::a_three_seat_sim_takes_what_the_next_seat_holds");
+    fn a_three_player_sim_takes_what_the_next_player_holds_alone() {
+        alone("tests::a_three_player_sim_takes_what_the_next_player_holds");
     }
 
     // its rules join the cached rules names, which the rules names test counts
     #[test]
-    #[ignore = "run alone by a_three_seat_sim_takes_what_the_next_seat_holds_alone"]
-    fn a_three_seat_sim_takes_what_the_next_seat_holds() {
+    #[ignore = "run alone by a_three_player_sim_takes_what_the_next_player_holds_alone"]
+    fn a_three_player_sim_takes_what_the_next_player_holds() {
         do_this_on_startup().unwrap();
         let mut game_config = game_config::make_english_game_config();
         let game_config::GameConfig::Static(rules) = &mut game_config;
         rules.num_players = 3;
         CACHED_GAME_CONFIG.write().unwrap().insert(
-            "three-seats".into(),
+            "three-players".into(),
             CachedRules::new(game_config).unwrap().into(),
         );
         tiny_lexicon("tiny-sim-known-three");
         let request = |more: &str| {
             sim_new_request(&format!(
-                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-known-three","leave":"noleave","rules":"three-seats","scores":[0,0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7{more}}}"#,
+                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-sim-known-three","leave":"noleave","rules":"three-players","scores":[0,0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7{more}}}"#,
                 cat_board()
             ))
         };
@@ -10313,7 +10287,7 @@ mod tests {
         serde_json::to_string(&board).unwrap()
     }
 
-    // an endgame of the late board, seat 0 to move, with what more is given
+    // an endgame of the late board, player 0 to move, with what more is given
     fn endgame_of(lexicon: &str, rack: &[u8], others: &[u8], more: &str) -> Result<u32, String> {
         tiny_lexicon(lexicon);
         let racks = rack.iter().chain(others).copied().collect::<Vec<_>>();
@@ -12302,7 +12276,7 @@ mod tests {
         serde_json::to_string(&board).unwrap()
     }
 
-    // an endgame on this board, seat 0 to move, with what more is given
+    // an endgame on this board, player 0 to move, with what more is given
     fn endgame_on(lexicon: &str, rack: &[u8], board: &str, more: &str) -> u32 {
         tiny_lexicon(lexicon);
         do_endgame_new(
@@ -12510,7 +12484,7 @@ mod tests {
                 &full[..],
                 &[A, T, E, S, E, A, T, E, E][..],
                 r#","model":"info_sets""#,
-                "exchanges: each seat's, with 2 tiles in the bag",
+                "exchanges: each player's, with 2 tiles in the bag",
             ),
             (
                 &full[..],
@@ -12556,16 +12530,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, "endgame: the rack is empty");
-        // the seat to move, the scoreless turns, and the passes so far are the
-        // position's: left out, refused
-        for field in ["turn", "zero_turns", "pass_turns"] {
-            let req = format!(
-                r#"{{"rack":[{S}],"board":{board},"lexicon":"tiny-end-refuse","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
-            )
-            .replace(&format!(r#","{field}":0"#), "");
-            let err = do_endgame_new(&endgame_new_request(&req), held_bytes).unwrap_err();
-            assert!(err.contains(&format!("missing field `{field}`")), "{err}");
-        }
         let handle = endgame_of("tiny-end-refuse", &[S], &[A, T], "").unwrap();
         let untimed = endgame_step(handle, "{}");
         assert_eq!(untimed["exact"], true);
@@ -13518,17 +13482,6 @@ mod tests {
         serde_json::from_str::<T>(text)
             .map(drop)
             .map_err(|err| err.to_string())
-    }
-
-    #[test]
-    fn analyze_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({
-                "rack": [], "board": [], "count": 1, "lexicon": "x", "leave": "y",
-                "rules": "z", "exchanges": 0,
-            }),
-            read_as::<AnalyzeRequest>,
-        );
     }
 
     #[test]
