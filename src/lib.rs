@@ -1940,11 +1940,14 @@ impl SimState {
 }
 
 // a ply of a candidate's rollouts, over the rollouts that reached it: the
-// score made on it, and whether that play took a whole rack
+// score made on it, whether that play took a whole rack, and the mover's lead
+// from the candidate on, through this ply (the candidate's score and the
+// mover's later scores less the other players')
 #[derive(Default)]
 struct SimPly {
     score: stats::Stats,
     bingo: stats::Stats,
+    lead: stats::Stats,
 }
 
 // a sim's candidate: its play as the scorer checked it, its score recounted,
@@ -2159,6 +2162,8 @@ impl Sim {
         mut out_of_time: impl FnMut() -> bool,
     ) -> Result<u64, String> {
         let rack_size = self.game_config.rack_size();
+        let turn = usize::from(self.game_state.turn);
+        let num_players = usize::from(self.game_config.num_players());
         let mut stepped = 0;
         let memory = self.memory.clone();
         // the rollouts grow within the step's cap
@@ -2310,14 +2315,26 @@ impl Sim {
                 if candidate.plies.len() < num_plies {
                     candidate.plies.resize_with(num_plies, SimPly::default);
                 }
-                for (ply, played) in candidate
-                    .plies
-                    .iter_mut()
+                let mut lead = match &candidate.play {
+                    movegen::Play::Place { score, .. } if !candidate.challenged_off => {
+                        score.raw() as f64
+                    }
+                    _ => 0.0,
+                };
+                for (i, (ply, played)) in (candidate.plies.iter_mut())
                     .zip(&self.played[at..at + num_plies])
+                    .enumerate()
                 {
-                    ply.score.update(simmer::spread_points(played.score));
+                    let score = simmer::spread_points(played.score);
+                    ply.score.update(score);
                     ply.bingo
                         .update(if played.tiles == rack_size { 1.0 } else { 0.0 });
+                    if ply_player(turn, num_players, i) == turn {
+                        lead += played.score as f64;
+                    } else {
+                        lead -= played.score as f64;
+                    }
+                    ply.lead.update(lead / equity::SCALE as f64);
                 }
                 at += num_plies;
             }
@@ -2355,6 +2372,8 @@ impl Sim {
                 listed,
                 weight,
                 other,
+                turn: usize::from(self.game_state.turn),
+                num_players: usize::from(self.game_config.num_players()),
             },
         }
     }
@@ -2369,6 +2388,8 @@ struct SimCandidatesJson<'a> {
     listed: usize,
     weight: f64,
     other: Option<&'a SimCandidate>,
+    turn: usize, // the player to move
+    num_players: usize,
 }
 
 impl serde::Serialize for SimCandidatesJson<'_> {
@@ -2402,6 +2423,8 @@ impl serde::Serialize for SimCandidatesJson<'_> {
                 plies: SimPliesJson {
                     plies: &c.plies,
                     listed: self.listed,
+                    turn: self.turn,
+                    num_players: self.num_players,
                 },
                 against: self.other.map(|other| {
                     let less = |mine: &[f64], others: &[f64]| -> SimCountedStat {
@@ -2433,6 +2456,14 @@ impl serde::Serialize for SimCandidatesJson<'_> {
 struct SimPliesJson<'a> {
     plies: &'a [SimPly],
     listed: usize,
+    turn: usize,
+    num_players: usize,
+}
+
+// the player that plays a candidate's ply i, the first after the candidate's,
+// the players taking turns in order from the one to move
+fn ply_player(turn: usize, num_players: usize, i: usize) -> usize {
+    (turn + 1 + i) % num_players
 }
 
 impl serde::Serialize for SimPliesJson<'_> {
@@ -2440,11 +2471,13 @@ impl serde::Serialize for SimPliesJson<'_> {
         let unreached = SimPly::default();
         serializer.collect_seq(
             (0..self.listed)
-                .map(|i| self.plies.get(i).unwrap_or(&unreached))
-                .map(|ply| SimPlyReport {
+                .map(|i| (i, self.plies.get(i).unwrap_or(&unreached)))
+                .map(|(i, ply)| SimPlyReport {
                     n: ply.score.count() as u64,
                     score: (&ply.score).into(),
                     bingo: ply.bingo.mean(),
+                    player: ply_player(self.turn, self.num_players, i),
+                    lead: (&ply.lead).into(),
                 }),
         )
     }
@@ -2572,12 +2605,15 @@ impl From<&stats::Stats> for SimCountedStat {
 }
 
 // a ply of a candidate's rollouts: how many reached it, the score made on it
-// (points), and the share of them whose play took a whole rack
+// (points), the share of them whose play took a whole rack, the player that
+// plays it, and the mover's lead from the candidate on through it (points)
 #[derive(serde::Serialize)]
 struct SimPlyReport {
     n: u64,
     score: SimStat,
     bingo: f64,
+    player: usize,
+    lead: SimStat,
 }
 
 // a candidate less the play compared against, on the iterations both ran: in
@@ -10398,6 +10434,35 @@ mod tests {
         }
     }
 
+    // each ply names the player playing it, the players taking turns from the
+    // opponent's reply on, and the mover's lead through it: on one rollout,
+    // the candidate's score, plus the mover's scores, less the opponent's
+    #[test]
+    fn a_sims_plies_say_whose_they_are_and_the_lead_through_them() {
+        let lexicon = "tiny-sim-plies-lead";
+        tiny_lexicon(lexicon);
+        let sim = do_sim_new(&sim_new_request(&format!(
+            r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":3,"seed":7}}"#,
+            cat_board()
+        )))
+        .unwrap();
+        do_sim_add(sim, &format!("[{CATS}]")).unwrap();
+        let answer = step(sim, r#"{"iterations":1,"prune":false}"#);
+        let cats = &answer["candidates"][0];
+        let mut lead = cats["play"]["score"].as_f64().unwrap();
+        for (i, ply) in cats["plies"].as_array().unwrap().iter().enumerate() {
+            let player = (1 + i) % 2;
+            assert_eq!(ply["player"], player, "{ply}");
+            let score = ply["score"]["mean"].as_f64().unwrap();
+            lead += if player == 0 { score } else { -score };
+            assert!(
+                (ply["lead"]["mean"].as_f64().unwrap() - lead).abs() < 1e-9,
+                "{ply}"
+            );
+        }
+        do_sim_free(sim).unwrap();
+    }
+
     // with exact_emptying, a candidate emptying the bag is valued over every
     // rack the opponent can hold, the same each iteration, and says so with
     // its racks and those it lost or tied; one not emptying it, or the same
@@ -13633,7 +13698,10 @@ mod tests {
             ]
         );
         assert_eq!(keys_of(&candidate["equity"]), ["mean", "variance"]);
-        assert_eq!(keys_of(&candidate["plies"][0]), ["bingo", "n", "score"]);
+        assert_eq!(
+            keys_of(&candidate["plies"][0]),
+            ["bingo", "lead", "n", "player", "score"]
+        );
         do_sim_free(sim).unwrap();
         let endgame = endgame_of("tiny-stable-keys-end", &[S, E, A, T], &[A, T, E], "").unwrap();
         let solved = endgame_step(endgame, r#"{"ms":60000}"#);

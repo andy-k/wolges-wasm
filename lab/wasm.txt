@@ -861,9 +861,13 @@ Each candidate:
   plies: one entry for each ply after the candidate, the first the opponent's
     reply: n, how many rollouts reached it; score, the statistic of the score
     made on it, in points; and bingo, the share of them whose play placed all 7
-    tiles. With plies given, there are as many entries as plies, an empty one
-    for a ply no rollout reached; with null, as many as the longest rollout
-    reached.
+    tiles; player, the player playing it, the players taking turns from the
+    one after the player to move; and lead, the statistic of the player to
+    move's lead through that ply from the candidate on, in points: the
+    candidate's score and its later scores less every other player's,
+    end-of-game rack points not counted. With plies given, there are as many
+    entries as plies, an empty one for a ply no rollout reached; with null, as
+    many as the longest rollout reached.
   against: given only when the step gives against or against_id: this candidate
     less that one on the iterations both ran, in win, equity, and objective,
     each a statistic with its own n.
