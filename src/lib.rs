@@ -1041,6 +1041,178 @@ fn tables(lexicon: &str, leave: &str, rules: &str) -> Result<Tables, String> {
     })
 }
 
+// draw_value_prepare: the position before a draw (the board, the leave the
+// drawer kept, and the tiles the draw came from: the bag, the true one where
+// both racks are known) under the lexicon, the leave table, and the rules
+#[derive(serde::Deserialize)]
+struct DrawValuePrepareRequest {
+    #[serde(rename = "board")]
+    board_tiles: Vec<Vec<i8>>,
+    lexicon: String,
+    leave: String,
+    rules: String,
+    kept: Vec<u8>,
+    unseen: Vec<u8>,
+}
+
+// draw_value_of: the tiles drawn
+#[derive(serde::Deserialize)]
+struct DrawValueOfRequest {
+    drawn: Vec<u8>,
+}
+
+// draw_value_prepare's answer: the mean and the standard deviation of the
+// value over every draw, and their ways as draws
+#[derive(serde::Serialize)]
+struct DrawValuePrepared {
+    mean: f64,
+    sd: f64,
+    draws: DrawsCount,
+}
+
+// draw_value_of's answer: wolges's simmer::DrawValue, its deviation as sd and
+// its ways as draws
+#[derive(serde::Serialize)]
+struct DrawValueAnswer {
+    value: f64,
+    vs_average: f64,
+    below: f64,
+    equal: f64,
+    mean: f64,
+    sd: f64,
+    draws: DrawsCount,
+}
+
+// a count of ways: exact, a JSON integer, where it fits 128 bits; past that, a
+// JSON float (null past a float's range)
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum DrawsCount {
+    Exact(u128),
+    Float(f64),
+}
+
+impl From<simmer::Ways> for DrawsCount {
+    fn from(ways: simmer::Ways) -> Self {
+        match ways {
+            simmer::Ways::Exact(ways) => Self::Exact(ways),
+            ways => Self::Float(ways.count()),
+        }
+    }
+}
+
+// the draws draw_value_prepare valued, kept for draw_value_of until the next
+// prepare (one prepared board an instance), the rack each rack generated is
+// written in, and its count of the racks; buffers kept, only grown
+static DRAW_VALUE_ROOM: std::sync::Mutex<(simmer::DrawValueRoom, Vec<u8>, Vec<usize>)> =
+    std::sync::Mutex::new((simmer::DrawValueRoom::empty(), Vec::new(), Vec::new()));
+
+// every draw unseen allows to kept, each rack (kept and a draw) valued by the
+// equity of its best play on the board, in points, kept for draw_value_of
+#[wasm_bindgen]
+pub fn draw_value_prepare(req_str: String) -> Result<String, JsValue> {
+    Ok(do_draw_value_prepare(&req_str)?)
+}
+
+fn do_draw_value_prepare(req_str: &str) -> Result<String, String> {
+    let req = serde_json::from_str::<DrawValuePrepareRequest>(req_str).map_err(err_to_str)?;
+    let Tables {
+        kwg,
+        klv,
+        game_config,
+    } = tables(&req.lexicon, &req.leave, &req.rules)?;
+    // the board read alone: kept and unseen are taken as given
+    let mut kibitzer = kibitzer::Kibitzer::new();
+    kibitzer
+        .prepare(&game_config, &[], &req.board_tiles)
+        .map_err(wolges_err)?;
+    let len = usize::from(game_config.alphabet().len());
+    let kept = tally_of(len, "kept", &req.kept)?;
+    let unseen = tally_of(len, "unseen", &req.unseen)?;
+    let (kept, unseen) = (&kept[..len], &unseen[..len]);
+    let vocab = movegen::Vocab::bare(&kwg.kwg);
+    let board_snapshot =
+        &movegen::BoardSnapshot::new(&kibitzer.board_tiles, &game_config, &vocab, &klv.klv);
+    let mut move_generator = game_config.lend()?;
+    // each rack generated while the draws are few, else the census sheet in
+    // the inference tables of these rules and this leave table, kept for the
+    // next call as infer keeps them (rules no sheet is made for generate each
+    // rack)
+    let mut room = DRAW_VALUE_ROOM.lock().map_err(err_to_str)?;
+    let (value_room, rack, ways) = &mut *room;
+    let k = infer::draw_size(&game_config, kept, unseen).map_err(wolges_err)?;
+    let generate = (game_config.supports(game_config::Op::Inference).is_err())
+        || infer::draw_value_generates(&vocab, &kibitzer.board_tiles, (unseen, k), ways);
+    if generate {
+        infer::draw_value_generated(
+            (value_room, rack),
+            &mut move_generator,
+            board_snapshot,
+            (kept, unseen),
+        )
+    } else {
+        let mut cached = CACHED_INFER.lock().map_err(err_to_str)?;
+        let tables = held_infer_tables(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
+        infer::draw_value_best(
+            tables,
+            value_room,
+            &mut move_generator,
+            board_snapshot,
+            (kept, unseen),
+        )
+    }
+    .map_err(wolges_err)?;
+    let (mean, sd, ways) = value_room.prepared().ok_or("no draws prepared")?;
+    serde_json::to_string(&DrawValuePrepared {
+        mean,
+        sd,
+        draws: ways.into(),
+    })
+    .map_err(err_to_str)
+}
+
+// a draw's value as draw_value_prepare valued it, and where it stands among
+// every draw: read from what was prepared, no move generated
+#[wasm_bindgen]
+pub fn draw_value_of(req_str: String) -> Result<String, JsValue> {
+    Ok(do_draw_value_of(&req_str)?)
+}
+
+fn do_draw_value_of(req_str: &str) -> Result<String, String> {
+    let req = serde_json::from_str::<DrawValueOfRequest>(req_str).map_err(err_to_str)?;
+    let room = DRAW_VALUE_ROOM.lock().map_err(err_to_str)?;
+    let value_room = &room.0;
+    if value_room.prepared().is_none() {
+        return Err("nothing prepared: call draw_value_prepare first".into());
+    }
+    let len = value_room.letters();
+    let drawn = tally_of(len, "drawn", &req.drawn)?;
+    let value = value_room.of(&drawn[..len]).map_err(wolges_err)?;
+    serde_json::to_string(&DrawValueAnswer {
+        value: value.value,
+        vs_average: value.vs_average,
+        below: value.below,
+        equal: value.equal,
+        mean: value.mean,
+        sd: value.deviation,
+        draws: value.ways.into(),
+    })
+    .map_err(err_to_str)
+}
+
+// a tally a tile of len letters, what naming the tiles' field: the file
+// formats number at most 64 tiles
+fn tally_of(len: usize, what: &str, tiles: &[u8]) -> Result<[u8; 64], String> {
+    let mut tally = [0u8; 64];
+    for &tile in tiles {
+        match tally[..len.min(64)].get_mut(usize::from(tile)) {
+            Some(count) if *count < u8::MAX => *count += 1,
+            _ => return Err(format!("{what}: {tile} is no tile of the rules")),
+        }
+    }
+    Ok(tally)
+}
+
 // hooks: a board, as analyze's, with its lexicon and rules
 #[derive(serde::Deserialize)]
 struct HooksRequest {
@@ -1317,6 +1489,27 @@ struct HeldInfer {
 // about other rules or another table makes its own in their place, and the
 // table loaded again or evicted takes them along
 static CACHED_INFER: std::sync::Mutex<Option<HeldInfer>> = std::sync::Mutex::new(None);
+
+// the inference tables of these rules and this leave table: the set held if it
+// is theirs, else made in its place
+fn held_infer_tables<'a>(
+    cached: &'a mut Option<HeldInfer>,
+    (rules, leave): (&str, &str),
+    game_config: &game_config::GameConfig,
+    klv: &CachedKlv,
+) -> Result<&'a mut infer::InferTables, String> {
+    if !(cached.as_ref()).is_some_and(|held| held.rules == rules && held.leave == leave) {
+        // the set held goes before the next is made, never two at once
+        *cached = None;
+        let tables = infer::InferTables::new(game_config, &klv.klv).map_err(wolges_err)?;
+        *cached = Some(HeldInfer {
+            rules: rules.to_owned(),
+            leave: leave.to_owned(),
+            tables,
+        });
+    }
+    Ok(&mut cached.as_mut().ok_or("no inference tables")?.tables)
+}
 
 fn forget_infer_tables(leave: &str) -> Result<(), String> {
     let mut cached = CACHED_INFER.lock().map_err(err_to_str)?;
@@ -11003,6 +11196,76 @@ mod tests {
             );
         }
         do_sim_free(sim).unwrap();
+    }
+
+    // a leave of six tiles drawing one from S, S, and E: the racks with S (two
+    // ways) and with E (one way), each worth the equity of its best play, as
+    // analyze lists it first; prepared once, each draw asked answers its
+    // value, that less the mean, and the shares below and equal weighed by
+    // those ways, by hand, and the same mean and deviation
+    #[test]
+    fn a_draws_value_is_weighed_over_every_draw_the_bag_allowed() {
+        let lexicon = "tiny-draw-value";
+        tiny_lexicon(lexicon);
+        let kwg = CACHED_KWG.read().unwrap()[lexicon].clone();
+        // nothing is asked of before a prepare
+        let err = do_draw_value_of(&format!(r#"{{"drawn":[{S}]}}"#)).unwrap_err();
+        assert!(err.contains("draw_value_prepare"), "{err}");
+        let kept = [A, T, A, T, A, T];
+        // on the cat board, each rack generated (few draws); on the empty
+        // board, the census sheet
+        let empty_board = serde_json::to_string(&vec![vec![0i8; 15]; 15]).unwrap();
+        for board in [cat_board(), empty_board] {
+            let best = |tile: u8| {
+                let rack = [&kept[..], &[tile]].concat();
+                let answer = report(
+                    &do_analyze(
+                        serde_json::from_str(&format!(
+                            r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","count":1,"exchanges":0,"pass_as_candidate":false}}"#,
+                        ))
+                        .unwrap(),
+                        &kwg,
+                    )
+                    .unwrap(),
+                );
+                answer[0]["equity"].as_f64().unwrap()
+            };
+            let (s, e) = (best(S), best(E));
+            let mean = (2.0 * s + e) / 3.0;
+            let sd = ((2.0 * s * s + e * e) / 3.0 - mean * mean).max(0.0).sqrt();
+            let close = |got: &serde_json::Value, want: f64| {
+                assert!((got.as_f64().unwrap() - want).abs() < 1e-9, "{got} {want}");
+            };
+            let prepared = report(
+                &do_draw_value_prepare(&format!(
+                    r#"{{"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","kept":{kept:?},"unseen":[{S},{S},{E}]}}"#,
+                ))
+                .unwrap(),
+            );
+            close(&prepared["mean"], mean);
+            close(&prepared["sd"], sd);
+            assert_eq!(prepared["draws"], 3, "{prepared}");
+            for (drawn, value, others) in [(S, s, e), (E, e, s), (S, s, e)] {
+                let answer =
+                    report(&do_draw_value_of(&format!(r#"{{"drawn":[{drawn}]}}"#)).unwrap());
+                close(&answer["value"], value);
+                close(&answer["vs_average"], value - mean);
+                assert_eq!(answer["mean"], prepared["mean"], "{answer}");
+                assert_eq!(answer["sd"], prepared["sd"], "{answer}");
+                let (mine, theirs) = if drawn == S { (2.0, 1.0) } else { (1.0, 2.0) };
+                let below = if others < value { theirs / 3.0 } else { 0.0 };
+                let equal = if others == value { 1.0 } else { mine / 3.0 };
+                close(&answer["below"], below);
+                close(&answer["equal"], equal);
+                assert_eq!(answer["draws"], 3, "{answer}");
+            }
+        }
+        // tiles drawn that are no draw prepared, or past the alphabet, are
+        // refused
+        for drawn in [format!("[{E},{E}]"), "[99]".to_string()] {
+            let err = do_draw_value_of(&format!(r#"{{"drawn":{drawn}}}"#)).unwrap_err();
+            assert!(err.starts_with("drawn: "), "{err}");
+        }
     }
 
     // with exact_emptying, a candidate emptying the bag is valued over every

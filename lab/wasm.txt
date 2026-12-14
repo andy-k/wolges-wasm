@@ -1005,6 +1005,58 @@ A handle freed or never given is refused as for sim_step. The same handle may
 be given twice; every change is then 0.
 
 
+DRAW VALUE
+
+draw_value_prepare(request) values every draw the bag allows to a leave, and
+keeps them for draw_value_of to ask of any draw; an instance keeps one
+prepared board, each prepare in place of the last. The request:
+
+  board: board, required. The board before the draw.
+  lexicon, leave, rules: strings, required.
+  kept: rack, required. The tiles the drawer kept before the draw.
+  unseen: array of tiles, required. The tiles the draw came from: the bag,
+    the true bag where both racks are known.
+
+A draw takes as many tiles as fill the rack, or as many as unseen holds.
+Every draw is enumerated from unseen, each a set of tiles weighed by its ways
+to be drawn; none is sampled and there is no cap, so a draw of many tiles from
+a full bag makes many racks to value. A rack, kept and a draw together, is
+worth the equity of its best play on the board (as analyze lists it first, a
+pass only when no other play is possible, no exchange made before), by the
+leave table. The answer:
+
+  {"mean":9.25,"sd":3.1,"draws":1716}
+
+  mean, sd: the mean and standard deviation of the worth over every draw, by
+    its ways.
+  draws: how many ways there are in all: an integer while it fits 128 bits,
+    past that a float (null past a float's range).
+
+A tile past the rules' alphabet in kept or unseen is refused, the message
+starting with the field's name. kept and unseen are otherwise taken as given:
+kept need not be off the board.
+
+draw_value_of(request) answers a draw's value as the last prepare valued it,
+reading what was prepared, no move generated. The request:
+
+  drawn: rack, required. The tiles drawn: one of the draws prepared.
+
+The answer:
+
+  {"value":12.5,"vs_average":3.25,"below":0.6,"equal":0.1,"mean":9.25,
+   "sd":3.1,"draws":1716}
+
+  value: the drawn rack's worth, in points.
+  vs_average: value less mean.
+  below, equal: the shares of the ways whose rack is worth less than the
+    drawn rack's, and worth the same (the drawn rack's own ways among them).
+  mean, sd, draws: as draw_value_prepare answers them.
+
+draw_value_of before any prepare (or after one that was refused) is refused.
+A tile past the rules' alphabet, or tiles drawn that are no draw prepared (not
+among unseen, or not as many as a draw takes), are refused, the message
+starting with "drawn: ".
+
 ENDGAMES
 
 endgame_new(request) makes an endgame of a position, for endgame_step to solve,
