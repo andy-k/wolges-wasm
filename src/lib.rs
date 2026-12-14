@@ -1593,21 +1593,7 @@ fn do_infer(req_str: &str) -> Result<String, String> {
         .map_err(wolges_err)?;
     let mut move_generator = game_config.lend()?;
     let mut cached = CACHED_INFER.lock().map_err(err_to_str)?;
-    let tables = match &mut *cached {
-        Some(held) if held.rules == req.rules && held.leave == req.leave => &mut held.tables,
-        slot => {
-            // the set held goes before the next is made, never two at once
-            *slot = None;
-            let tables = infer::InferTables::new(&game_config, &klv.klv).map_err(wolges_err)?;
-            &mut slot
-                .insert(HeldInfer {
-                    rules: req.rules.clone(),
-                    leave: req.leave.clone(),
-                    tables,
-                })
-                .tables
-        }
-    };
+    let tables = held_infer_tables(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
     // after an exchange, what it carries too: the racks its mover may hold now
     let exchange = matches!(play, movegen::Play::Exchange { .. });
     let mut leaves = infer::PackedLeaves::new();
