@@ -33,13 +33,14 @@ macro_rules! return_js_error {
 // as well as the larger ones only a kbwg can. So the move generator, with all
 // that is generic over the node, is built once, not once a layout. A kwg is
 // read from the caller's bytes a piece at a time, each node put in kbwg's
-// layout as it comes (kwg::Kwg::from_reader), so a load holds one copy of it in
-// the wasm's memory, not two; a leave table likewise (klv::Klv::from_reader).
+// layout as it comes (kwg::Kwg::from_reader), so a load holds one copy of it
+// in the wasm's memory, not two; a leave table likewise
+// (klv::Klv::from_reader).
 type Kwg = kwg::Kwg<kwg::Node24>;
 type Klv = klv::Klv<kwg::Node24>;
 
-// the commits this wasm was built from: wolges-wasm's, then wolges's, each with
-// the target, as their build.rs files stamp them
+// the commits this wasm was built from: wolges-wasm's, then wolges's, each
+// with the target, as their build.rs files stamp them
 #[wasm_bindgen]
 pub fn version() -> String {
     format!(
@@ -263,7 +264,8 @@ impl CachedKwg {
 const LEAVE_LIMIT: i32 = i32::MAX / 2;
 
 // a cached leave table with its largest tile, found once as it loads, so that
-// checking it against a request's rules is one comparison, as for a word graph.
+// checking it against a request's rules is one comparison, as for a word
+// graph.
 struct CachedKlv {
     klv: Klv,
     max_tile: Option<u8>,
@@ -385,9 +387,9 @@ impl CachedRules {
     }
 
     // a generator lent and taken (Lent::take) given back, free for the next
-    // request; it is kept only when no other is free, as a page's requests come
-    // one at a time, so that the rules hold one free generator's memory at most
-    // (one they have no room to keep is let go)
+    // request; it is kept only when no other is free, as a page's requests
+    // come one at a time, so that the rules hold one free generator's memory
+    // at most (one they have no room to keep is let go)
     fn give_back(&self, movegen: Movegen) {
         if let Ok(mut free) = self.movegens.lock()
             && free.is_empty()
@@ -652,11 +654,11 @@ fn cache_klv(key: String, table: CachedKlv) -> Result<(), String> {
 // to give the memory back; without one, a long-lived instance keeps every
 // lexicon it has ever been asked for. Returns whether the key was there.
 //
-// A call already in flight is unaffected: get_wasm_cache! clones the Arc before
-// doing any work, so this drops the name; the memory goes back to the allocator
-// when the last user (a live sim among them) is done with it. A later call
-// naming an evicted key gets the usual "missing kwg", which is the point -- the
-// failure is loud.
+// A call already in flight is unaffected: get_wasm_cache! clones the Arc
+// before doing any work, so this drops the name; the memory goes back to the
+// allocator when the last user (a live sim among them) is done with it. A
+// later call naming an evicted key gets the usual "missing kwg", which is the
+// point -- the failure is loud.
 #[wasm_bindgen]
 pub fn evict_kwg(key: String) -> Result<bool, JsValue> {
     forget_late_kwg(&key)?;
@@ -1000,9 +1002,9 @@ impl serde::Serialize for ScoredPlaysJson<'_, '_> {
 
 // an analyzer's calls: the letters that fit every empty square beside a tile,
 // and sims a caller steps, stops, resumes, and changes between calls. Requests
-// and answers are JSON strings, as analyze's are, and every failure is an error
-// the call throws, none a trap; each call is a thin export over a part that
-// returns its own errors.
+// and answers are JSON strings, as analyze's are, and every failure is an
+// error the call throws, none a trap; each call is a thin export over a part
+// that returns its own errors.
 
 // the tables a request names, as the caches hold them
 struct Tables {
@@ -1095,9 +1097,9 @@ fn do_hooks(req_str: &str) -> Result<String, String> {
         .prepare(&game_config, &[], &req.board_tiles)
         .map_err(wolges_err)?;
     let dim = game_config.board_layout().dim();
-    // the cross sets wolges's move generator reads: for each square, the letters
-    // that make the run of tiles down through it a word and those that make the
-    // run across one, each 0 when no tile is beside it that way
+    // the cross sets wolges's move generator reads: for each square, the
+    // letters that make the run of tiles down through it a word and those that
+    // make the run across one, each 0 when no tile is beside it that way
     let mut hooks = vec![(0u64, 0u64); kibitzer.board_tiles.len()];
     game_config.lend()?.gen_hooks(
         &movegen::BoardSnapshot::new(
@@ -1135,8 +1137,8 @@ fn do_hooks(req_str: &str) -> Result<String, String> {
     serde_json::to_string(&HooksAnswer { squares }).map_err(err_to_str)
 }
 
-// infer: the leaves the player who just moved may have kept, from that move, as
-// wolges's sims infer them: the board before it, the rack of the one who
+// infer: the leaves the player who just moved may have kept, from that move,
+// as wolges's sims infer them: the board before it, the rack of the one who
 // watches (empty for one who sees none), the move as a sim takes one (an
 // exchange's tiles read only for how many), how far it may fall short of a
 // rack's best (fuzz, in points), and how many of the likeliest leaves to list.
@@ -1175,10 +1177,10 @@ struct InferAnswer {
     tiles: Vec<InferTile>, // one a tile, in tile order (0 the blank)
 }
 
-// a tile (its place in the list), what the inference says of it: the chance the
-// opponent's rack holds one or more, the rack its kept leave by the inference's
-// weights and the rest dealt from the tiles unseen less that leave (held), or
-// dealt from the tiles unseen alone (prior)
+// a tile (its place in the list), what the inference says of it: the chance
+// the opponent's rack holds one or more, the rack its kept leave by the
+// inference's weights and the rest dealt from the tiles unseen less that leave
+// (held), or dealt from the tiles unseen alone (prior)
 #[derive(serde::Serialize)]
 struct InferTile {
     held: f64,
@@ -1238,8 +1240,8 @@ struct Inferred {
 }
 
 // infer_tiles after an exchange: held, the chance the racks its mover may hold
-// now (each whole, nothing dealt from the tiles unseen) hold one or more; prior
-// as infer_tiles's
+// now (each whole, nothing dealt from the tiles unseen) hold one or more;
+// prior as infer_tiles's
 fn exchange_tiles(unseen: &[u8], rack: usize, racks: &infer::ExchangeRacks) -> Vec<InferTile> {
     let mut tiles = infer_tiles(unseen, rack, std::iter::empty());
     let mut held = vec![0.0; unseen.len()];
@@ -1274,8 +1276,9 @@ fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
 }
 
-// the n likeliest of these leaves (every one, if no more), as InferAnswer lists
-// them: found by a selection, so that a few of millions are not a whole sort
+// the n likeliest of these leaves (every one, if no more), as InferAnswer
+// lists them: found by a selection, so that a few of millions are not a whole
+// sort
 fn likeliest(leaves: &infer::PackedLeaves, n: usize) -> Vec<WeightedLeave> {
     let n = n.min(leaves.len());
     if n == 0 {
@@ -1300,8 +1303,8 @@ fn likeliest(leaves: &infer::PackedLeaves, n: usize) -> Vec<WeightedLeave> {
         .collect()
 }
 
-// the inference tables made for a rules and a leave table (the multiset lattice
-// with the table's values on it, and an inference's scratch)
+// the inference tables made for a rules and a leave table (the multiset
+// lattice with the table's values on it, and an inference's scratch)
 struct HeldInfer {
     rules: String,
     leave: String,
@@ -1752,11 +1755,11 @@ where
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-// a play as a caller names one to a sim: as play_score takes one, but its score
-// may be left out, since the sim counts it again. Other fields are not read. A
-// placement gives "bonus" points added to its score (a challenge's, as "[and
-// +5]"; 0 for none), and whether it was "challenged_off" the board: then it
-// scores nothing, the tiles go back on the rack, and its turn counts as a
+// a play as a caller names one to a sim: as play_score takes one, but its
+// score may be left out, since the sim counts it again. Other fields are not
+// read. A placement gives "bonus" points added to its score (a challenge's, as
+// "[and +5]"; 0 for none), and whether it was "challenged_off" the board: then
+// it scores nothing, the tiles go back on the rack, and its turn counts as a
 // scoreless one.
 #[derive(serde::Deserialize)]
 #[serde(tag = "action")]
@@ -1876,8 +1879,8 @@ impl SimState {
     }
 }
 
-// a ply of a candidate's rollouts, over the rollouts that reached it: the score
-// made on it, and whether that play took a whole rack
+// a ply of a candidate's rollouts, over the rollouts that reached it: the
+// score made on it, and whether that play took a whole rack
 #[derive(Default)]
 struct SimPly {
     score: stats::Stats,
@@ -1885,12 +1888,12 @@ struct SimPly {
 }
 
 // a sim's candidate: its play as the scorer checked it, its score recounted,
-// its static equity, where it stands, its rollout's chance to win and equity on
-// each of the sim's iterations from the one it joined at (NaN where it sat one
-// out), and the statistics of its rollouts: their objective, their change in
-// spread with the leaves left counted (the sim's equity, in points) and its two
-// parts (the change in spread in points alone, and the leaves left: the mover's
-// less the opponent's), the chance to win, and each ply's
+// its static equity, where it stands, its rollout's chance to win and equity
+// on each of the sim's iterations from the one it joined at (NaN where it sat
+// one out), and the statistics of its rollouts: their objective, their change
+// in spread with the leaves left counted (the sim's equity, in points) and its
+// two parts (the change in spread in points alone, and the leaves left: the
+// mover's less the opponent's), the chance to win, and each ply's
 struct SimCandidate {
     id: Option<u32>,
     play: movegen::Play,
@@ -1912,8 +1915,8 @@ struct SimCandidate {
 // a sim a caller steps, stops, resumes, and changes: the position, the tables
 // it was made with (held here, so that evicting their names cannot pull them
 // away), the simmer prepared on it, the plies a rollout plays (none: every ply
-// to the game's end), its seed, which part of how many it is, its iterations so
-// far, and its candidates
+// to the game's end), its seed, which part of how many it is, its iterations
+// so far, and its candidates
 struct Sim {
     shortlist: Option<shortlist::Shared>,
     game_config: std::sync::Arc<CachedRules>,
@@ -1973,11 +1976,11 @@ fn iteration_seed(seed: u64, iteration: u64) -> u64 {
 }
 
 // one rollout of a play, as wolges's move_picker rolls one out, by the move
-// generator's lean arm, the one arm the wasm carries: its objective (the change
-// in spread in points, plus the chance to win weighted as the simmer weighs
-// it), the change in spread, and the chance to win, then that change in spread
-// in its two parts (in points alone, and the leaves left); its plies are the
-// simmer's to read until the next
+// generator's lean arm, the one arm the wasm carries: its objective (the
+// change in spread in points, plus the chance to win weighted as the simmer
+// weighs it), the change in spread, and the chance to win, then that change in
+// spread in its two parts (in points alone, and the leaves left); its plies
+// are the simmer's to read until the next
 fn rollout(
     simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     game_config: &game_config::GameConfig,
@@ -2028,8 +2031,8 @@ impl Sim {
     // a play as the sim holds it, checked and scored as play_score checks and
     // scores it, with its static equity: refused only if it is no play on this
     // position. A word the lexicon lacks stands, as a phony no one challenged
-    // would. Its bonus adds to its score. Challenged off, it scores nothing. The
-    // rack then stays whole, so its static equity is a pass's.
+    // would. Its bonus adds to its score. Challenged off, it scores nothing.
+    // The rack then stays whole, so its static equity is a pass's.
     fn held(&self, sim_play: &SimPlay) -> Result<HeldPlay, String> {
         let (bonus, challenged_off) = match sim_play {
             SimPlay::Play {
@@ -2087,8 +2090,8 @@ impl Sim {
     }
 
     // up to max iterations, until out_of_time says so before one, while a
-    // candidate runs; each rolls out every running candidate on the same draws,
-    // and with pruning, those behind the leader are pruned as it says
+    // candidate runs; each rolls out every running candidate on the same
+    // draws, and with pruning, those behind the leader are pruned as it says
     fn step(
         &mut self,
         max: u64,
@@ -2224,8 +2227,9 @@ impl Sim {
     fn report(&self, stepped: u64, against: Option<usize>, compact: bool) -> SimReport<'_> {
         let weight = self.simmer.win_prob_weightage();
         let other = against.and_then(|i| self.candidates.get(i));
-        // every ply of the sim's is reported, one no rollout has reached yet as
-        // an empty one; a sim to the game's end, every ply a rollout reached
+        // every ply of the sim's is reported, one no rollout has reached yet
+        // as an empty one; a sim to the game's end, every ply a rollout
+        // reached
         let listed = self.plies.unwrap_or_else(|| {
             (self.candidates.iter())
                 .map(|c| c.plies.len())
@@ -2247,8 +2251,8 @@ impl Sim {
     }
 }
 
-// a sim's candidates as SimCandidateReport writes each, each written from where
-// the sim holds it; other: the candidate compared against
+// a sim's candidates as SimCandidateReport writes each, each written from
+// where the sim holds it; other: the candidate compared against
 struct SimCandidatesJson<'a> {
     candidates: &'a [SimCandidate],
     compact: bool,
@@ -2339,9 +2343,9 @@ fn outcome(win: f64, decided: f64) -> Outcome {
     }
 }
 
-// the running candidate a page sorting by the chance to win lists first: if any
-// game is won, the won one of the highest equity; if every game is lost, the
-// one of the highest equity; else the one of the highest chance to win
+// the running candidate a page sorting by the chance to win lists first: if
+// any game is won, the won one of the highest equity; if every game is lost,
+// the one of the highest equity; else the one of the highest chance to win
 fn leader(candidates: &[SimCandidate], decided: f64) -> Option<&SimCandidate> {
     let running = || (candidates.iter()).filter(|c| c.state == SimState::Running);
     let by_equity =
@@ -2393,9 +2397,10 @@ fn prune_behind(candidates: &mut [SimCandidate], z: f64, decided: f64) {
     }
 }
 
-// a candidate's objective on each iteration from its first, as its rollout made
-// it: its equity plus its chance to win at the sim's weight (NaN where it sat
-// one out), read one at a time as move_picker::paired_difference_of reads it
+// a candidate's objective on each iteration from its first, as its rollout
+// made it: its equity plus its chance to win at the sim's weight (NaN where it
+// sat one out), read one at a time as move_picker::paired_difference_of reads
+// it
 fn objectives(candidate: &SimCandidate, weight: f64) -> (impl Fn(usize) -> f64 + '_, usize, u64) {
     (
         move |i| candidate.equities[i] + candidate.wins[i] * weight,
@@ -2459,12 +2464,12 @@ struct SimAgainst {
 }
 
 // a candidate: its play as analyze lists one (its score recounted, its equity
-// the static one), whether it was challenged off (said only when it was), where
-// it stands, and its rollouts: their number, chance to win, equity (the change
-// in spread in points, the leaves left counted), that equity's two parts
-// (spread, the change in spread in points alone; leaves, the mover's leave left
-// less the opponent's), objective, and plies (the first the opponent's reply);
-// with a play to compare against, itself less that play
+// the static one), whether it was challenged off (said only when it was),
+// where it stands, and its rollouts: their number, chance to win, equity (the
+// change in spread in points, the leaves left counted), that equity's two
+// parts (spread, the change in spread in points alone; leaves, the mover's
+// leave left less the opponent's), objective, and plies (the first the
+// opponent's reply); with a play to compare against, itself less that play
 #[derive(serde::Serialize)]
 struct SimCandidateReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2950,11 +2955,11 @@ struct ThreatSquare {
     reach: f64,
 }
 
-// what the opponent may play, by its rack's chance of holding the tiles. exact:
-// false when ms ran out before every rack was counted, every chance and
-// expected score then the likeliest racks' exact sums plus an unbiased estimate
-// of the rest's from racks drawn among them. plays: the best first (those alike
-// in score in placement order).
+// what the opponent may play, by its rack's chance of holding the tiles.
+// exact: false when ms ran out before every rack was counted, every chance and
+// expected score then the likeliest racks' exact sums plus an unbiased
+// estimate of the rest's from racks drawn among them. plays: the best first
+// (those alike in score in placement order).
 #[derive(serde::Serialize)]
 struct ThreatsAnswer<'a> {
     racks: usize,       // how many distinct racks it may hold
@@ -3499,8 +3504,8 @@ impl ThreatWalk {
 }
 
 // the sums over racks of what the opponent may hold: each multiset's chance,
-// each square's chance, expected best and reach, the best play's expected score
-// and the chance of a bingo
+// each square's chance, expected best and reach, the best play's expected
+// score and the chance of a bingo
 #[derive(Default)]
 struct ThreatSums {
     holds: Vec<f64>,
@@ -3662,8 +3667,8 @@ impl ThreatWeigher {
 }
 
 // a threats question made, every play listed and every rack dealt, weighed a
-// step at a time: the racks counted exactly so far (the likeliest first), their
-// sums and what an answer reads
+// step at a time: the racks counted exactly so far (the likeliest first),
+// their sums and what an answer reads
 struct Threats {
     keys: Interned, // each multiset's tiles, by its id
     key: Vec<u8>,   // a walk's scratch: a play's multiset
@@ -3920,7 +3925,8 @@ fn threats_room(rules: &CachedRules) -> Result<ThreatsRoom, String> {
 }
 
 // a threats room given back to its rules, kept there only when they keep none,
-// and any other rules' room let go, so that one room is kept across every rules
+// and any other rules' room let go, so that one room is kept across every
+// rules
 fn keep_threats_room(rules: &std::sync::Arc<CachedRules>, room: ThreatsRoom) {
     if let Ok(all) = CACHED_GAME_CONFIG.read() {
         for other in all.values() {
@@ -4011,8 +4017,9 @@ fn threats_in_room(
     let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
     let opponent_rack = rack_size.min(num_unseen);
     let opponent = opponent_leaves((req.known, req.kept, req.inferred), opponent_rack, unseen)?;
-    // each leave the opponent may keep, with its weight, read where it is held;
-    // none (no kept leaves, or an inference holding none) deals the whole rack
+    // each leave the opponent may keep, with its weight, read where it is
+    // held; none (no kept leaves, or an inference holding none) deals the
+    // whole rack
     let held = match &opponent {
         OpponentLeaves::Listed(listed) => listed.len(),
         OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
@@ -4556,13 +4563,13 @@ impl Threats {
         Ok(Some(to))
     }
 
-    // the racks not yet counted counted exactly, the likeliest first, till half
-    // (if given) passes, then racks drawn from those left (each as likely as
-    // its chance) till deadline does; the answer, as ThreatsAnswer. Each rack
-    // weighs its chance in (ThreatWeigher::weigh), each draw the chance left
-    // over the draws. A step that does not weigh answers from the last one's
-    // draws. The plays: those placing a tile on square if given, count of them
-    // (else as many as asked of the handle).
+    // the racks not yet counted counted exactly, the likeliest first, till
+    // half (if given) passes, then racks drawn from those left (each as likely
+    // as its chance) till deadline does; the answer, as ThreatsAnswer. Each
+    // rack weighs its chance in (ThreatWeigher::weigh), each draw the chance
+    // left over the draws. A step that does not weigh answers from the last
+    // one's draws. The plays: those placing a tile on square if given, count
+    // of them (else as many as asked of the handle).
     fn step(
         &mut self,
         half: Option<f64>,
@@ -4791,8 +4798,8 @@ fn do_threats(req_str: &str, now: impl Fn() -> f64) -> Result<String, String> {
     threats.step(half, deadline, true, (None, square), &now)
 }
 
-// threats_new: a threats question as threats takes it (ms not read), every play
-// listed now, its racks left to threats_step; its handle
+// threats_new: a threats question as threats takes it (ms not read), every
+// play listed now, its racks left to threats_step; its handle
 #[wasm_bindgen]
 pub fn threats_new(req_str: String) -> Result<u32, JsValue> {
     Ok(do_threats_new(&req_str)?)
@@ -4805,11 +4812,11 @@ fn do_threats_new(req_str: &str) -> Result<u32, String> {
 }
 
 // threats_step: ms, a time to run (none: every rack counted; 0: nothing more
-// weighed, the answer from what was). The racks not yet counted counted exactly
-// in the first half of it, then racks drawn from those left in the rest; the
-// answer as threats gives it, exact once every rack is counted, its plays those
-// through square ([row, col]) if given, count of them if given (else as many as
-// threats_new was asked for)
+// weighed, the answer from what was). The racks not yet counted counted
+// exactly in the first half of it, then racks drawn from those left in the
+// rest; the answer as threats gives it, exact once every rack is counted, its
+// plays those through square ([row, col]) if given, count of them if given
+// (else as many as threats_new was asked for)
 #[derive(serde::Deserialize)]
 struct ThreatsStepRequest {
     #[serde(deserialize_with = "nullable")]
@@ -4851,8 +4858,8 @@ fn do_threats_free(handle: u32) -> Result<(), String> {
 
 #[wasm_bindgen]
 extern "C" {
-    // performance.now, whose throw (where there is no performance object) comes
-    // back as an error, never unwinding the wasm
+    // performance.now, whose throw (where there is no performance object)
+    // comes back as an error, never unwinding the wasm
     #[wasm_bindgen(catch, js_namespace = performance, js_name = now)]
     fn performance_now() -> Result<f64, JsValue>;
 }
@@ -5286,8 +5293,8 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
     let num_players = sim.game_config.num_players() as usize;
     let turn = sim.game_state.turn as usize;
     let opponent = (turn + 1) % num_players;
-    // checked before anything changes: the tiles unseen are the bag's and every
-    // rack's but the mover's
+    // checked before anything changes: the tiles unseen are the bag's and
+    // every rack's but the mover's
     let held = if req.known.is_some() || req.kept.is_some() || req.inferred.is_some() {
         let mut unseen = vec![0u8; sim.game_config.alphabet().len() as usize];
         let others = (sim.game_state.players.iter().enumerate())
@@ -5351,8 +5358,8 @@ fn do_sim_free(handle: u32) -> Result<(), String> {
         .ok_or_else(|| no_sim(handle))
 }
 
-// the bytes allocated and not yet freed, which an endgame's memory cap reads: a
-// wasm's memory only grows, so its size says nothing of what is held once a
+// the bytes allocated and not yet freed, which an endgame's memory cap reads:
+// a wasm's memory only grows, so its size says nothing of what is held once a
 // solve's table is freed
 static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -5501,9 +5508,10 @@ struct EndgameNewRequest {
     // the lexicon is already this board's prune (build_kbwg's), taken as it
     // is: never pruned again
     pruned: bool,
-    // with two tiles or more in the bag: what each player knows once the first
-    // move is made ("info_sets" or "random_draws", wolges's PegModel), and the
-    // exchanges each player has made
+    // with a tile in the bag: what each player knows once the first move is
+    // made ("info_sets", "determinized", "random_draws", "adversarial", or
+    // "cooperative", wolges's PegModel; no default), and with two tiles or
+    // more the exchanges each player has made
     #[serde(deserialize_with = "nullable")]
     model: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -5651,10 +5659,10 @@ struct EndgamePly {
     value: f64,
 }
 
-// tiles the bag may hold: the deals that give them, the
-// play's gain if they are the bag's, in points, and its chance to win then;
-// with the model of random draws, the tiles the play then draws, each draw with
-// the same (drawn: its deals within the set, its gain, its chance)
+// tiles the bag may hold: the deals that give them, the play's gain if they
+// are the bag's, in points, and its chance to win then; with the random_draws
+// model, the tiles the play then draws, each draw with the same (drawn: its
+// deals within the set, its gain, its chance)
 #[derive(serde::Serialize)]
 struct EndgameBagDraw {
     tiles: Vec<u8>,
@@ -5665,11 +5673,11 @@ struct EndgameBagDraw {
     drawn: Vec<EndgameBagDraw>,
 }
 
-// a play the search valued: the share of the deals it wins (a tie counted half;
-// with an empty bag, 1, a half, or 0 by the lead it ends with) and its mean
-// gain, in points; with one tile in the bag, its gain for each tile the bag may
-// be; with two or more, for each set it may hold; and whether its value is
-// exact
+// a play the search valued: the share of the deals it wins (a tie counted
+// half; with an empty bag, 1, a half, or 0 by the lead it ends with) and its
+// mean gain, in points; with one tile in the bag, its gain for each tile the
+// bag may be; with two or more, for each set it may hold; and whether its
+// value is exact
 #[derive(serde::Serialize)]
 struct EndgameCandidate {
     play: kibitzer::JsonPlay,
@@ -6278,7 +6286,8 @@ impl Endgame {
                 }
             };
             // the search's margins are the leads the game ends with; none yet
-            // when a limit stopped it before it valued a move, as before a step
+            // when a limit stopped it before it valued a move, as before a
+            // step
             let valued = peg.best_move.is_some();
             let value = valued.then(|| points(peg.expected_margin) - lead);
             let (endgames, nodes) = progress.searched();
@@ -6385,10 +6394,10 @@ impl Endgame {
         Ok(())
     }
 
-    // with an empty bag, every first move's value, on the table the steps kept,
-    // in at most ms milliseconds, into the answer's candidates: best first,
-    // each exact once no line is cut short; one a limit stopped before its
-    // first depth is left out
+    // with an empty bag, every first move's value, on the table the steps
+    // kept, in at most ms milliseconds, into the answer's candidates: best
+    // first, each exact once no line is cut short; one a limit stopped before
+    // its first depth is left out
     fn value_first_moves(
         &mut self,
         ms: f64,
@@ -6671,11 +6680,13 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         let fields_required = bag >= 2 || committed_exchange || bag_options;
         let model = match req.model.as_deref() {
             Some("info_sets") => endgame::PegModel::InfoSets,
+            Some("determinized") => endgame::PegModel::Determinized,
             Some("random_draws") => endgame::PegModel::RandomDraws,
-            None if !fields_required => endgame::PegModel::RandomDraws,
+            Some("adversarial") => endgame::PegModel::Adversarial,
+            Some("cooperative") => endgame::PegModel::Cooperative,
             found => {
                 return Err(format!(
-                    "model: \"info_sets\" or \"random_draws\" with {bag} tiles in the bag, found {found:?}"
+                    "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with {bag} tiles in the bag, found {found:?}"
                 ));
             }
         };
@@ -7536,8 +7547,8 @@ mod tests {
     const S: u8 = 19;
     const T: u8 = 20;
 
-    // a lexicon of a few words cached under this name, beside the rules and the
-    // empty leaves startup caches
+    // a lexicon of a few words cached under this name, beside the rules and
+    // the empty leaves startup caches
     fn tiny_lexicon(name: &str) {
         tiny_lexicon_for(name, false);
     }
@@ -8142,9 +8153,9 @@ mod tests {
         do_sim_free(b).unwrap();
     }
 
-    // what a candidate's rollouts come to depends on the seed and the iteration
-    // alone, never on the other candidates: so workers may share one sim's
-    // candidates out among them
+    // what a candidate's rollouts come to depends on the seed and the
+    // iteration alone, never on the other candidates: so workers may share one
+    // sim's candidates out among them
     #[test]
     fn a_candidates_rollouts_are_the_same_whatever_shares_its_sim() {
         let all = cat_sim("tiny-sim-share");
@@ -8156,8 +8167,8 @@ mod tests {
         assert_eq!(all["candidates"][2], alone["candidates"][0]);
     }
 
-    // a sim run in parts, pooled, is the sim run whole: the same iterations, so
-    // the same n and, but for rounding, the same statistics
+    // a sim run in parts, pooled, is the sim run whole: the same iterations,
+    // so the same n and, but for rounding, the same statistics
     #[test]
     fn a_sims_parts_together_are_the_whole_sim() {
         let whole = sim_of("tiny-sim-parts", &cat_board(), "");
@@ -8179,7 +8190,8 @@ mod tests {
             .map(|&sim| step(sim, r#"{"iterations":4,"prune":false}"#))
             .collect::<Vec<_>>();
         // the parts' statistics pooled: n summed, the mean n-weighted, and the
-        // sum of squares each part's own plus its mean's distance from the whole
+        // sum of squares each part's own plus its mean's distance from the
+        // whole
         let pooled = |c: usize, stat: &str| {
             let parts = (parts.iter())
                 .map(|part| {
@@ -8403,9 +8415,10 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    // a late board to infer on: the watcher's rack (S E A T) and fourteen tiles
-    // unseen, CATS's S among them, off the board, so the opponent's leaves are
-    // few to weigh, the bag still holding seven, so they may exchange
+    // a late board to infer on: the watcher's rack (S E A T) and fourteen
+    // tiles unseen, CATS's S among them, off the board, so the opponent's
+    // leaves are few to weigh, the bag still holding seven, so they may
+    // exchange
     fn infer_board() -> String {
         late_board(&[S, E, A, T, A, C, E, E, S, T, B, D, F, G, H, I, I, J])
     }
@@ -8413,8 +8426,8 @@ mod tests {
     // CATS on the late board: S after its CAT
     const LATE_CATS: &str = r#"{"action":"play","down":false,"lane":2,"idx":6,"word":[0,0,0,19],"bonus":0,"challenged_off":false}"#;
 
-    // infer answers as wolges's own inference does, weights made to sum to 1: a
-    // new handle each time, the count, and as many of the likeliest as asked
+    // infer answers as wolges's own inference does, weights made to sum to 1:
+    // a new handle each time, the count, and as many of the likeliest as asked
     // (the likeliest first; none unless asked); fuzz the caller's, never left
     // out; freed once
     #[test]
@@ -8627,10 +8640,10 @@ mod tests {
         .unwrap()
     }
 
-    // a leave table cached again under its name answers infer as it is now, not
-    // as the inference tables made from the one before it would; another
-    // table's tables, or other rules', take the place of those held; evicted, a
-    // table takes its tables along
+    // a leave table cached again under its name answers infer as it is now,
+    // not as the inference tables made from the one before it would; another
+    // table's tables, or other rules', take the place of those held; evicted,
+    // a table takes its tables along
     #[test]
     fn infer_answers_from_a_leave_table_as_it_is_cached_now() {
         let _one = one_infer_test();
@@ -8763,8 +8776,9 @@ mod tests {
             .unwrap(),
         );
         let handle = answer["handle"].clone();
-        // no leaves: each tile's held is its prior, and with three tiles unseen
-        // and the bag empty the rack holds them all, A, T and E for certain
+        // no leaves: each tile's held is its prior, and with three tiles
+        // unseen and the bag empty the rack holds them all, A, T and E for
+        // certain
         let tiles = (0..27)
             .map(|tile| {
                 let p = if [A, T, E].contains(&tile) { 1.0 } else { 0.0 };
@@ -8869,7 +8883,8 @@ mod tests {
         let racks = dealt(from_handle, 1..=20);
         assert_eq!(dealt(from_list, 1..=20), racks);
         assert_ne!(plain, racks);
-        // sim_set takes a handle: a sim with none then deals as one made with it
+        // sim_set takes a handle: a sim with none then deals as one made with
+        // it
         let again = inferred();
         let set = sim_of("tiny-infer-sim", &cat_board(), "");
         do_sim_set(set, &format!(r#"{{"inferred":{again}}}"#)).unwrap();
@@ -9118,8 +9133,8 @@ mod tests {
     #[test]
     fn a_sim_steps_until_its_time_is_up() {
         let sim = cat_sim("tiny-sim-clock");
-        // the clock reads 0, 1, 2, ... a call: the deadline is 0 + 3.5, and the
-        // reads before iterations read 1, 2, 3, then 4
+        // the clock reads 0, 1, 2, ... a call: the deadline is 0 + 3.5, and
+        // the reads before iterations read 1, 2, 3, then 4
         let clock = std::cell::Cell::new(0.0);
         let now = || {
             let t = clock.get();
@@ -9145,8 +9160,8 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
-    // scores are points: a thousand of them ahead wins, behind loses; and a sim
-    // must be told them
+    // scores are points: a thousand of them ahead wins, behind loses; and a
+    // sim must be told them
     #[test]
     fn a_sims_scores_are_points() {
         tiny_lexicon("tiny-sim-scores");
@@ -9570,7 +9585,8 @@ mod tests {
             |board_tiles: &[u8]| fields(&pruned_kwg(&game_config, board_tiles, &kwg).unwrap());
         // CAT across row 7 from column 5 and a Q under its A, the other C and
         // both blanks far off; then an O under its C, a phoney (OQ no word),
-        // beside which D makes COD down, a word the board before could not take
+        // beside which D makes COD down, a word the board before could not
+        // take
         let cols = game_config.board_layout().dim().cols as usize;
         let mut fewer = vec![0u8; game_config.board_layout().dim().rows as usize * cols];
         for (at, tile) in [
@@ -9823,8 +9839,8 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
-    // a one-tile play is one candidate whichever way it is written: held across
-    // where its tile makes an across word, as wolges's scorer holds it
+    // a one-tile play is one candidate whichever way it is written: held
+    // across where its tile makes an across word, as wolges's scorer holds it
     #[test]
     fn a_one_tile_play_is_one_candidate_whichever_way_it_is_written() {
         // CAT, and an A below its C: a T right of that A makes AT across and,
@@ -9855,8 +9871,8 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
-    // a candidate behind the leader on the draws they share is pruned at a look
-    // and stepped no more; without pruning, every candidate runs on
+    // a candidate behind the leader on the draws they share is pruned at a
+    // look and stepped no more; without pruning, every candidate runs on
     #[test]
     fn a_sim_prunes_what_is_behind_the_leader() {
         // the pass keeps the S that hooks CATS later, so it is behind by under
@@ -9872,8 +9888,8 @@ mod tests {
             "{n:?}"
         );
         // the caller's settings, not wolges's: looks every 3 iterations prune
-        // the pass at a multiple of 3 that no look every 16 would have had, and
-        // a z no difference reaches prunes nothing
+        // the pass at a multiple of 3 that no look every 16 would have had,
+        // and a z no difference reaches prunes nothing
         let settings = |every: u64, z: f64| {
             let sim = cat_sim("tiny-sim-prune");
             let answer = step(
@@ -10010,8 +10026,8 @@ mod tests {
     }
 
     // a sim prunes by the chance to win, the leader the play a page sorting by
-    // it lists first; but a candidate whose game is decided as the leader's is,
-    // both won or both lost, by equity
+    // it lists first; but a candidate whose game is decided as the leader's
+    // is, both won or both lost, by equity
     #[test]
     fn a_sim_prunes_by_the_chance_to_win_and_decided_games_by_equity() {
         // decided: within the margin a step gives of certain
@@ -10026,8 +10042,8 @@ mod tests {
         assert!(by_equity(1.0 - d, 1.0, d) && by_equity(0.0, d, d));
         assert!(!by_equity(1.0 - d, 1.0, 0.0));
         assert!(!by_equity(0.6, 1.0, d) && !by_equity(0.0, 1.0, d) && !by_equity(0.5, 0.5, d));
-        // a step says whether it prunes, and to prune gives every setting, each
-        // in range
+        // a step says whether it prunes, and to prune gives every setting,
+        // each in range
         let asked =
             |json: &str| pruning_of(&serde_json::from_str(&sim_step_request(json)).unwrap());
         assert!(asked(r#"{"prune":false}"#).unwrap().is_none());
@@ -10089,9 +10105,9 @@ mod tests {
             &candidates[1]
         ));
         // two won games and an open one: the leader is the won one of the
-        // higher equity, the other won one is behind it in equity, and the open
-        // one, though its equity is the highest, is behind it in the chance to
-        // win
+        // higher equity, the other won one is behind it in equity, and the
+        // open one, though its equity is the highest, is behind it in the
+        // chance to win
         let mut candidates = [
             rolled(&two(1.0, 1.0), &two(20.0, 22.0)),
             rolled(&two(1.0, 1.0), &two(30.0, 33.0)),
@@ -10103,17 +10119,17 @@ mod tests {
         ));
         prune_behind(&mut candidates, z, 0.0);
         assert_eq!(standing(&candidates), ["pruned", "running", "pruned"]);
-        // every game lost: the leader is the one of the highest equity, and the
-        // others are behind it in equity
+        // every game lost: the leader is the one of the highest equity, and
+        // the others are behind it in equity
         let mut candidates = [
             rolled(&two(0.0, 0.0), &two(-90.0, -95.0)),
             rolled(&two(0.0, 0.0), &two(-20.0, -22.0)),
         ];
         prune_behind(&mut candidates, z, 0.0);
         assert_eq!(standing(&candidates), ["pruned", "running"]);
-        // open games: the leader is the one of the highest chance to win, and a
-        // play of more equity but less chance to win is behind it; a play never
-        // apart from it in the chance to win is not
+        // open games: the leader is the one of the highest chance to win, and
+        // a play of more equity but less chance to win is behind it; a play
+        // never apart from it in the chance to win is not
         let mut candidates = [
             rolled(&two(0.5, 0.7), &two(90.0, 95.0)),
             rolled(&two(0.6, 0.8), &two(10.0, 12.0)),
@@ -10131,10 +10147,10 @@ mod tests {
         assert_eq!(standing(&candidates), ["running", "paused"]);
 
         // a sim far ahead: every rollout's chance to win is within 0.001 of 1,
-        // though not 1 itself. Given that margin, CATS and the pass are compared
-        // by equity, and the pass, which scores nothing now, is pruned; by
-        // default neither game is decided, and chances to win this near each
-        // other prune neither
+        // though not 1 itself. Given that margin, CATS and the pass are
+        // compared by equity, and the pass, which scores nothing now, is
+        // pruned; by default neither game is decided, and chances to win this
+        // near each other prune neither
         tiny_lexicon("tiny-sim-decided");
         let far_ahead = || {
             let sim = do_sim_new(&sim_new_request(&format!(
@@ -10189,8 +10205,8 @@ mod tests {
             assert_eq!(against(2, stat)["n"], 4);
             assert!(against(1, stat)["mean"].as_f64().unwrap() < 0.0, "{stat}");
             // the pass and CATS ran the same iterations: the mean of the
-            // difference is the difference of the means, the objective's as the
-            // rollouts made it
+            // difference is the difference of the means, the objective's as
+            // the rollouts made it
             let mean = |c: usize| answer["candidates"][c][stat]["mean"].as_f64().unwrap();
             assert!(
                 (against(1, stat)["mean"].as_f64().unwrap() - (mean(1) - mean(0))).abs() < 1e-9,
@@ -10256,8 +10272,8 @@ mod tests {
     }
 
     // a late board, as json: CAT across row 2 from column 6, and, from row 7
-    // on, every other tile but those the racks hold (a blank as an A), which no
-    // play can touch, its runs being no words
+    // on, every other tile but those the racks hold (a blank as an A), which
+    // no play can touch, its runs being no words
     fn late_board(racks: &[u8]) -> String {
         late_board_of("CrosswordGame", racks)
     }
@@ -10623,7 +10639,7 @@ mod tests {
         let request = serde_json::json!({
             "rack": rack, "board": report(&late_board(&tiles)), "lexicon": lexicon,
             "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
-            "pass_turns": 0,
+            "pass_turns": 0, "model": "random_draws",
         });
         let (endgame, short) = first_timed_bag_move(
             || {
@@ -10704,7 +10720,7 @@ mod tests {
             let more = if bag == 2 {
                 r#","model":"random_draws","exchanges":[0,0]"#
             } else {
-                ""
+                r#","model":"random_draws""#
             };
             let solve = if bag == 0 {
                 r#"{"ms":60000,"first_moves_ms":60000}"#
@@ -10876,8 +10892,8 @@ mod tests {
     }
 
     // an empty bag asked for every first move's value: each exact, best first,
-    // the first the answer's play and value, none worth more; with tiles in the
-    // bag the asking is refused (candidates hold them already)
+    // the first the answer's play and value, none worth more; with tiles in
+    // the bag the asking is refused (candidates hold them already)
     #[test]
     fn an_endgame_values_every_first_move_when_asked() {
         let (rack, others) = ([S, E, A, T], [A, T, E]);
@@ -10903,7 +10919,7 @@ mod tests {
             "tiny-end-first-bag",
             &[S, E, A, T, C, A, T],
             &[A, T, E, S, E, A, T, E],
-            "",
+            r#","model":"random_draws""#,
         )
         .unwrap();
         assert!(
@@ -10964,7 +10980,8 @@ mod tests {
         let value = solver.solve(0, &mut None).unwrap();
         assert_eq!(answer["value"].as_f64().unwrap(), points(value));
 
-        // an exact answer stays: a later step solves nothing, and ms 0 reads it
+        // an exact answer stays: a later step solves nothing, and ms 0 reads
+        // it
         assert_eq!(endgame_step(handle, r#"{"ms":1000}"#), answer);
         assert_eq!(endgame_step(handle, r#"{"ms":0}"#), answer);
         // an endgame keeps its own graph: one made before its lexicon is
@@ -11146,7 +11163,8 @@ mod tests {
     fn an_endgame_with_a_tile_in_the_bag_weighs_each_tile() {
         let rack = [S, B, D, F, G, H, I];
         let others = [E, S, B, D, F, G, H, I];
-        let handle = endgame_of("tiny-end-bag", &rack, &others, "").unwrap();
+        let handle =
+            endgame_of("tiny-end-bag", &rack, &others, r#","model":"random_draws""#).unwrap();
         // read before any step: no depth searched, nothing to play, no gain,
         // and no win
         let before = endgame_step(handle, r#"{"ms":0}"#);
@@ -11578,9 +11596,9 @@ mod tests {
     }
 
     // two tiles in the bag: the answer is wolges's own search of the position
-    // (random draws; info sets is taken the same way, but its search of even
-    // this position is too long for a test), each set of tiles the bag may hold
-    // with its deals, and every play valued, the answer's first
+    // (random_draws; info sets is taken the same way, but its search of even
+    // this position is too long for a test), each set of tiles the bag may
+    // hold with its deals, and every play valued, the answer's first
     #[test]
     fn an_endgame_with_two_tiles_in_the_bag_is_wolges_s_search() {
         let rack = [S, B, D, F, G, H, I];
@@ -11683,9 +11701,9 @@ mod tests {
                 Some(total),
                 "{name}: {candidate}"
             );
-            // under each set, the draws the play makes from it (random draws),
-            // their deals within the set, their gains, and their chances making
-            // it; a pass draws nothing
+            // under each set, the draws the play makes from it (random_draws),
+            // their deals within the set, their gains, and their chances
+            // making it; a pass draws nothing
             let passes = candidate["play"]["action"] == "exchange"
                 && candidate["play"]["tiles"]
                     .as_array()
@@ -11791,8 +11809,8 @@ mod tests {
     }
 
     // an empty bag's steps, each four reads of the clock, deepen on from the
-    // depth the steps before finished: never a shallower one, and the steps end
-    // with the endgame's own value. Steps that each began at depth 1 again
+    // depth the steps before finished: never a shallower one, and the steps
+    // end with the endgame's own value. Steps that each began at depth 1 again
     // spent their reads walking the depths done and never got past them
     #[test]
     fn an_empty_bags_steps_deepen_on_from_the_depth_finished() {
@@ -11814,7 +11832,8 @@ mod tests {
                 )
                 .unwrap(),
             );
-            // every step searches more nodes, whether its answer is taken or not
+            // every step searches more nodes, whether its answer is taken or
+            // not
             let now = answer["nodes"].as_u64().unwrap();
             assert!(now > nodes, "step {step}: {now} nodes after {nodes}");
             nodes = now;
@@ -11837,14 +11856,20 @@ mod tests {
     }
 
     // a tile in the bag, the search stepped: each step's answer counts more
-    // endgames and nodes, and says how many moves the pass under way has valued,
-    // of all, some step stopping partway through a pass; a last step with no
-    // time limit ends the search, every move of its pass valued
+    // endgames and nodes, and says how many moves the pass under way has
+    // valued, of all, some step stopping partway through a pass; a last step
+    // with no time limit ends the search, every move of its pass valued
     #[test]
     fn a_tile_in_the_bags_steps_count_their_endgames_and_nodes() {
         let rack = [S, B, D, F, G, H, I];
         let others = [E, S, B, D, F, G, H, I];
-        let handle = endgame_of("tiny-end-bag-steps", &rack, &others, "").unwrap();
+        let handle = endgame_of(
+            "tiny-end-bag-steps",
+            &rack,
+            &others,
+            r#","model":"random_draws""#,
+        )
+        .unwrap();
         let (mut endgames, mut nodes, mut partway) = (0, 0, false);
         let mut counted = |answer: &serde_json::Value| {
             let (now_endgames, now_nodes) = (
@@ -12071,9 +12096,10 @@ mod tests {
         FAKE_HELD.with(std::cell::Cell::get)
     }
 
-    // a pre-endgame step whose cap (1 MiB) leaves no room at all takes none: it
-    // answers out of memory with no move valued and no root list kept (moves
-    // null), and once the room is there it answers as a step with no cap does
+    // a pre-endgame step whose cap (1 MiB) leaves no room at all takes none:
+    // it answers out of memory with no move valued and no root list kept
+    // (moves null), and once the room is there it answers as a step with no
+    // cap does
     #[test]
     fn a_pre_endgame_step_with_no_room_takes_none() {
         let (rack, others) = ([S, B, D, F, G, H, I], [E, S, B, D, F, G, H, I, J]);
@@ -12151,10 +12177,10 @@ mod tests {
         do_endgame_free(handle).unwrap();
     }
 
-    // an endgame warmed by one on a board without a phoney played since answers
-    // as a cold one does: CAT, a Q under its A, and an O put under its C (OQ no
-    // word) leave COD to play down from C, a word no valid move could make on
-    // the board before the O
+    // an endgame warmed by one on a board without a phoney played since
+    // answers as a cold one does: CAT, a Q under its A, and an O put under its
+    // C (OQ no word) leave COD to play down from C, a word no valid move could
+    // make on the board before the O
     #[test]
     fn a_warm_endgame_after_a_phoney_answers_as_a_cold_one() {
         const D: u8 = 4;
@@ -12319,10 +12345,10 @@ mod tests {
         ];
         let lexicon = "tiny-end-warm-bag";
         let new = |(rack, put, bag): &(Vec<u8>, &[u8], usize), warm: Option<u32>| {
-            let mut more = if *bag >= 2 {
-                model.into()
-            } else {
-                String::new()
+            let mut more = match bag {
+                0 => String::new(),
+                1 => r#","model":"random_draws""#.into(),
+                _ => model.into(),
             };
             if let Some(from) = warm {
                 more += &format!(r#","warm_from":{from}"#);
@@ -12393,7 +12419,7 @@ mod tests {
         let bag_late = (
             bag_others[..7].to_vec(),
             serde_json::to_string(&board).unwrap(),
-            "",
+            r#","model":"random_draws""#,
         );
         for (t0, t1) in [(early, late), (bag_early, bag_late)] {
             let answer = |(rack, board, more): &(Vec<u8>, String, &str), warm: Option<u32>| {
@@ -12472,13 +12498,13 @@ mod tests {
                 &full[..],
                 &[A, T, E, S, E, A, T, E, E][..],
                 r#","exchanges":[0,0]"#,
-                "model: \"info_sets\" or \"random_draws\" with 2 tiles in the bag, found None",
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found None",
             ),
             (
                 &full[..],
                 &[A, T, E, S, E, A, T, E, E][..],
                 r#","model":"blind","exchanges":[0,0]"#,
-                "model: \"info_sets\" or \"random_draws\" with 2 tiles in the bag, found Some(\"blind\")",
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found Some(\"blind\")",
             ),
             (
                 &full[..],
@@ -12555,10 +12581,10 @@ mod tests {
     const I: u8 = 9;
     const J: u8 = 10;
 
-    // a board as json for threats: CAT across row 11 from column 6. Every other
-    // tile not unseen and not on the watcher's rack lies in a block from the
-    // top left row by row. Its first row and first column hold tiles no word
-    // has. So no play touches it.
+    // a board as json for threats: CAT across row 11 from column 6. Every
+    // other tile not unseen and not on the watcher's rack lies in a block from
+    // the top left row by row. Its first row and first column hold tiles no
+    // word has. So no play touches it.
     fn threats_board(unseen: &[u8], rack: &[u8]) -> String {
         do_this_on_startup().unwrap();
         let rules = CACHED_GAME_CONFIG.read().unwrap();
@@ -12811,13 +12837,13 @@ mod tests {
     }
 
     // ms run out (a clock moving a whole ms each read): the half of it left
-    // after the listing is gone once 16 racks are counted, the likeliest first:
-    // the 7 with one S (2 ways in 36 each), then of those dealt 1 way, in tile
-    // order, the one with no S and 8 with two. They hold 23/36 of the chance
-    // and the plays 22/36 of it. Then 16 racks are drawn from the 13 left, each
-    // with two S, so each play's chance is estimated at 22/36 plus the 13/36
-    // left: 35/36, as an unbiased estimate must be here. The same seed draws
-    // the same racks.
+    // after the listing is gone once 16 racks are counted, the likeliest
+    // first: the 7 with one S (2 ways in 36 each), then of those dealt 1 way,
+    // in tile order, the one with no S and 8 with two. They hold 23/36 of the
+    // chance and the plays 22/36 of it. Then 16 racks are drawn from the 13
+    // left, each with two S, so each play's chance is estimated at 22/36 plus
+    // the 13/36 left: 35/36, as an unbiased estimate must be here. The same
+    // seed draws the same racks.
     #[test]
     fn threats_count_the_likeliest_racks_then_draw_from_the_rest() {
         let unseen = [S, S, B, D, F, G, H, I, J];
@@ -12899,9 +12925,9 @@ mod tests {
 
     // threats a step at a time: a step whose time is up at its first read of
     // the clock (each read moves it on) counts 16 racks, the likeliest, and
-    // draws 16 from the rest, as threats with ms does; a step with no ms counts
-    // the rest, the answer then exact and as threats gives it. Freed once only,
-    // and no step after.
+    // draws 16 from the rest, as threats with ms does; a step with no ms
+    // counts the rest, the answer then exact and as threats gives it. Freed
+    // once only, and no step after.
     #[test]
     fn threats_step_count_every_rack_in_the_end() {
         let unseen = [S, S, B, D, F, G, H, I, J];
@@ -12957,8 +12983,8 @@ mod tests {
 
     // a step of no time weighs nothing: before any weighing every chance is 0.
     // Once every rack is weighed, a step of no time lists the plays through a
-    // square (S on (11, 9) is cats's alone), as many as asked; a square off the
-    // board is refused
+    // square (S on (11, 9) is cats's alone), as many as asked; a square off
+    // the board is refused
     #[test]
     fn threats_step_list_the_plays_through_a_square() {
         let unseen = [S, S, B, D, F, G, H, I, J];

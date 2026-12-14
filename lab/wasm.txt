@@ -940,11 +940,21 @@ that rack (known, below) always on it. The request:
   pruned: true or false, required. The lexicon is already this board's pruned
     graph (build_kbwg), taken as it is; with false, the endgame makes that
     graph itself ("Pruned lexicons" above).
-  model: string or null, required; read while the bag holds a tile, and not
-    null where below says so. What each player knows once the first move is
-    made: "info_sets", each player to move choosing blind over what it cannot
-    see until the bag empties; or "random_draws", the first move alone blind,
-    both racks then known, and each draw weighed over the tiles it may bring.
+  model: string or null, required; read while the bag holds a tile, and then
+    not null: there is no default. What each player knows once the first move
+    is made: "info_sets", each player sees only its own rack, choosing blind
+    over what it cannot see until the bag empties; "determinized", after the
+    first move both racks and the bag's order are known; "random_draws", after
+    the first move both racks are known, each draw at random (a faster
+    approximation), weighed over the tiles it may bring; "adversarial", the
+    opponent knows the bag's order and both racks and on each order replies
+    worst for the player to move (the first reply in move order that gives that
+    outcome), the player to move blind at its later turns, one choice for all
+    the orders it cannot tell apart, the one winning the most of them, then the
+    one with the larger mean margin, then the first; or "cooperative", the same
+    with the opponent replying best for the player to move, a pass or a play
+    that opens the board among the replies. Under the reply models a play's win
+    is the share of the bag orders it wins.
   exchanges: array of 2 whole numbers, each 0 or more, or null, required; read
     while the bag holds a tile, and not null where below says so. The exchanges
     each seat has made, seat 0 first.
@@ -978,8 +988,9 @@ that rack (known, below) always on it. The request:
     exchanges included; null for none.
 
 endgame_new refuses an empty rack, a rack that is not full while the bag holds
-a tile, a position whose opponent holds no tiles, model or exchanges null where
-they must not be (below), and known tiles that are more than a rack holds or
+a tile, a position whose opponent holds no tiles, model null or not one of its
+five values while the bag holds a tile, exchanges null where it must not be
+(below), and known tiles that are more than a rack holds or
 not all among the tiles unseen. Under a cap, an endgame with tiles in
 the bag whose ways the tiles may lie do not fit throws out_of_memory. So does
 one whose root_moves or root_ids do not fit, under a cap or not.
@@ -1001,13 +1012,12 @@ holding -128 ("invalid blank tile") or a score past 2147483 points either way
 way. root_ids is refused for an endgame with no shortlist ("no shortlist
 attached") or with an id the shortlist lacks ("shortlist move 9: none such").
 
-model and exchanges must not be null with two or more tiles in the bag; with
-one tile, under rules that allow an exchange while the bag holds a tile
-(Spanish); and with one tile when part or cuts is not null or estimates is
-true. Otherwise, with one tile in the bag, model null is "random_draws" and
-exchanges null is [0, 0]. An endgame with one tile in the bag is searched as
-one with more, with root_moves, root_ids, or neither, and all this file gives
-for tiles in the bag holds for it.
+exchanges must not be null with two or more tiles in the bag; with one tile,
+under rules that allow an exchange while the bag holds a tile (Spanish); and
+with one tile when part or cuts is not null or estimates is true. Otherwise,
+with one tile in the bag, exchanges null is [0, 0]. An endgame with one tile
+in the bag is searched as one with more, with root_moves, root_ids, or
+neither, and all this file gives for tiles in the bag holds for it.
 
 An endgame holds its rules, the lexicon pruned for its board (under a cap
 without room for the prune, the lexicon itself), and its solver's table from
