@@ -79,8 +79,9 @@ its handle, a whole number, and later calls name it:
     sim_pin, sim_unpin, sim_set, and the id calls (sim_add_ids and the
     others); stepped by sim_step; compared by sim_compare; freed by sim_free.
   endgame: made by endgame_new; stepped by endgame_step; ordered by
-    endgame_prioritize; its table taken by a later endgame_new (warm_from);
-    freed by endgame_free.
+    endgame_prioritize; a play's line for one order of the bag given by
+    endgame_line; its table taken by a later endgame_new (warm_from); freed by
+    endgame_free.
   shortlist: made by shortlist_new; added to by shortlist_add; read by
     shortlist_plays and by the shortlist field of sim_new and endgame_new;
     freed by shortlist_free.
@@ -1321,6 +1322,32 @@ values it keeps, do not fit, and it throws when the rules let scoreless turns
 go on without end in the position, the message saying it is not solvable. When
 the cap stopped the draws that draws_of asked for, the answer comes as without
 draws_of, with out_of_memory true and out_of_memory_in "draws".
+
+endgame_line(handle, request) follows one play of an endgame with tiles in the
+bag to the game's end for one order of the bag. The request:
+
+  play: play, required, as a candidate gives it. It must fit the board and
+    the rack; its words and score are taken as given.
+  order: array of tiles, required, taken as given: the bag's tiles in the
+    order they are drawn, as many as the bag holds. The opponent holds the
+    rest of the tiles unseen.
+  ms: number, 0 or more, or null, required. The most milliseconds to search;
+    null, no limit. A limit that stops it throws.
+
+The play is made and its tiles drawn from the order; each reply after it is
+the one the endgame's model chooses, its draws taken from the order, tiles an
+exchange throws back going under the rest; once the bag is empty, the
+endgame's best line follows. Tiles drawn together may come in any order: the
+line is the same. It runs on the endgame's table, and changes nothing a step
+answers. The answer:
+
+  line: array of objects of player (0 or 1) and play, the given play first.
+  scores: array of 2 numbers: each player's score at the game's end, in
+    points, player 0 first, the racks counted as the game counts them.
+  outcome: "win", "draw", or "loss": the mover's, by those scores.
+
+endgame_line refuses an endgame with an empty bag and a play that does not
+fit.
 
 endgame_prioritize(handle, ids) saves a priority for every later step of an
 endgame: the plays named by ids, a Uint32Array of ids in its shortlist, in that

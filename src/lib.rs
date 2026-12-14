@@ -6540,6 +6540,7 @@ struct Endgame {
     keep_first_moves: bool,
     turn: u8,
     lead: i32,
+    scores: [i32; 2], // each player's, in points, as endgame_new took them
     pass_turns: u16,
     zero_turns: u16,
     max_memory: Option<usize>,
@@ -6714,6 +6715,42 @@ impl Endgame {
             stop: None,
         };
         let found = solver.peg_bag_rows(progress, play, rows, &limits);
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        found.map_err(wolges_err)
+    }
+
+    // with tiles in the bag, a play's line to the game's end for one order of
+    // the bag (EndgameSolver::peg_line), on the table earlier steps kept,
+    // under the memory cap and in at most ms on the clock (none: no limit)
+    fn line(
+        &mut self,
+        play: &movegen::Play,
+        order: &[u8],
+        (ms, clock): (Option<f64>, endgame::Clock),
+        memory: fn() -> usize,
+    ) -> Result<endgame::PegLine, String> {
+        let cap = self.cap(memory);
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("endgame_line: only with tiles in the bag".into());
+        };
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            return Err(OUT_OF_MEMORY.into());
+        };
+        if let Some(table) = self.table.take()
+            && solver.give_table(table).is_err()
+        {
+            return Err("endgame: its table belongs to other tables".into());
+        }
+        let limits = endgame::Limits {
+            time: ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0)),
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let found = solver.peg_line(progress, play, order, &limits);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
         found.map_err(wolges_err)
@@ -7657,6 +7694,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         keep_first_moves: false,
         turn: req.turn,
         lead: scores,
+        scores: [req.scores[0], req.scores[1]],
         pass_turns: req.pass_turns,
         zero_turns: req.zero_turns,
         max_memory,
@@ -7966,6 +8004,84 @@ fn do_endgame_step(
         return endgame.answer_page(range, Some((i, draws, total)));
     }
     endgame.answer_json(Some((i, draws, total)))
+}
+
+// endgame_line: a play and one order of the bag's tiles, as drawn, and at most
+// this many milliseconds (none: no limit)
+#[derive(serde::Deserialize)]
+struct EndgameLineRequest {
+    play: kibitzer::JsonPlay,
+    order: Vec<u8>,
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+}
+
+// a ply of endgame_line's line: the player that makes it and the play
+#[derive(serde::Serialize)]
+struct EndgameLinePly {
+    player: u8,
+    play: kibitzer::JsonPlay,
+}
+
+// endgame_line's line, each ply as EndgameLinePly, written from the line found
+struct EndgameLineJson<'a>(&'a [(u8, movegen::Play)]);
+
+impl serde::Serialize for EndgameLineJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|(player, play)| EndgameLinePly {
+            player: *player,
+            play: play.into(),
+        }))
+    }
+}
+
+// endgame_line's answer: the line, each player's score at the game's end, in
+// points, and the mover's outcome ("win", "draw", or "loss")
+#[derive(serde::Serialize)]
+struct EndgameLineAnswer<'a> {
+    line: EndgameLineJson<'a>,
+    scores: [f64; 2],
+    outcome: &'static str,
+}
+
+// a play's line to the game's end for one order of the bag, as
+// EndgameLineAnswer
+#[wasm_bindgen]
+pub fn endgame_line(handle: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_endgame_line(handle, &req_str, page_clock, page_memory)?)
+}
+
+fn do_endgame_line(
+    handle: u32,
+    req_str: &str,
+    clock: endgame::Clock,
+    memory: fn() -> usize,
+) -> Result<String, String> {
+    let req = serde_json::from_str::<EndgameLineRequest>(req_str).map_err(err_to_str)?;
+    let ms = match req.ms {
+        Some(ms) if ms >= 0.0 && ms.is_finite() => Some(ms),
+        Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+        None => None,
+    };
+    let play = decode_json_play(&req.play).map_err(|e| format!("play: {e}"))?;
+    let mut endgames = ENDGAMES.lock().map_err(err_to_str)?;
+    let endgame = endgames
+        .live
+        .get_mut(&handle)
+        .ok_or_else(|| no_endgame(handle))?;
+    let line = endgame.line(&play, &req.order, (ms, clock), memory)?;
+    let scores =
+        [0, 1].map(|player| f64::from(endgame.scores[player]) + points(line.gained[player]));
+    let answer = EndgameLineAnswer {
+        line: EndgameLineJson(&line.plays),
+        scores,
+        outcome: match line.outcome {
+            std::cmp::Ordering::Greater => "win",
+            std::cmp::Ordering::Equal => "draw",
+            std::cmp::Ordering::Less => "loss",
+        },
+    };
+    serde_json::to_string(&answer).map_err(err_to_str)
 }
 
 // an endgame let go, with its table and the tables it holds
