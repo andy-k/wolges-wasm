@@ -5420,6 +5420,121 @@ pub fn sim_free(sim: u32) -> Result<(), JsValue> {
     Ok(do_sim_free(sim)?)
 }
 
+// sim_compare: the pruning z the two sims' steps are given (prune_z), which
+// the comparison splits over the candidates it compares as a step splits it
+// over those running, to tell a change beyond both sims' noise
+#[derive(serde::Deserialize)]
+struct SimCompareRequest {
+    prune_z: f64,
+}
+
+// a statistic of one sim less the same of the other: the change in its mean,
+// that change's standard error (the two sims' samples taken apart), their
+// quotient (none where the error is 0), and whether that quotient is beyond
+// the split z either way
+#[derive(serde::Serialize)]
+struct SimDiff {
+    change: f64,
+    error: f64,
+    z: Option<f64>,
+    beyond: bool,
+}
+
+fn sim_change(mine: &stats::Stats, others: &stats::Stats, noise_z: f64) -> SimDiff {
+    let (change, error, z) = move_picker::unpaired_difference(mine, others);
+    SimDiff {
+        change,
+        error,
+        z,
+        beyond: z.is_some_and(|z| z.abs() > noise_z),
+    }
+}
+
+// a candidate of both sims: named as sim_step names it uncompact, and its
+// chance to win and equity in the first sim less in the second
+#[derive(serde::Serialize)]
+struct SimCompared<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u32>,
+    play: kibitzer::JsonPlayRefWithEquity<'a>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    challenged_off: bool,
+    win: SimDiff,
+    equity: SimDiff,
+}
+
+// sim_compare's answer: the z a change must pass, and each candidate of the
+// first sim the second holds too, in the first's order
+#[derive(serde::Serialize)]
+struct SimComparison<'a> {
+    noise_z: f64,
+    candidates: SimComparedJson<'a>,
+}
+
+// each candidate of the first sim the second holds too, with the second's
+fn shared_candidates<'a>(
+    ours: &'a [SimCandidate],
+    theirs: &'a [SimCandidate],
+) -> impl Iterator<Item = (&'a SimCandidate, &'a SimCandidate)> {
+    ours.iter().filter_map(move |c| {
+        (theirs.iter())
+            .find(|o| o.play == c.play && o.challenged_off == c.challenged_off)
+            .map(|o| (c, o))
+    })
+}
+
+// sim_compare's candidates, each as SimCompared, written from the two sims
+struct SimComparedJson<'a> {
+    ours: &'a [SimCandidate],
+    theirs: &'a [SimCandidate],
+    noise_z: f64,
+}
+
+impl serde::Serialize for SimComparedJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let noise_z = self.noise_z;
+        serializer.collect_seq(shared_candidates(self.ours, self.theirs).map(|(c, o)| {
+            SimCompared {
+                id: c.id,
+                play: kibitzer::JsonPlayRefWithEquity {
+                    equity: c.static_equity,
+                    play: (&c.play).into(),
+                },
+                challenged_off: c.challenged_off,
+                win: sim_change(&c.win, &o.win, noise_z),
+                equity: sim_change(&c.equity, &o.equity, noise_z),
+            }
+        }))
+    }
+}
+
+// two sims' shared candidates compared, as a page compares a sim with the
+// opponent's leave inferred to one with the opponent's racks random: the same
+// position, list, and pins, each sim stepped as it is
+#[wasm_bindgen]
+pub fn sim_compare(sim: u32, other: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_sim_compare(sim, other, &req_str)?)
+}
+
+fn do_sim_compare(handle: u32, other: u32, req_str: &str) -> Result<String, String> {
+    let req = serde_json::from_str::<SimCompareRequest>(req_str).map_err(err_to_str)?;
+    let sims = SIMS.lock().map_err(err_to_str)?;
+    let sim = sims.live.get(&handle).ok_or_else(|| no_sim(handle))?;
+    let theirs = sims.live.get(&other).ok_or_else(|| no_sim(other))?;
+    let (ours, theirs) = (&sim.candidates[..], &theirs.candidates[..]);
+    let shared = shared_candidates(ours, theirs).count();
+    let noise_z = move_picker::z_among(req.prune_z, shared);
+    serde_json::to_string(&SimComparison {
+        noise_z,
+        candidates: SimComparedJson {
+            ours,
+            theirs,
+            noise_z,
+        },
+    })
+    .map_err(err_to_str)
+}
+
 // sim_set: a change to a live sim's plies or to what the opponent holds, each
 // as sim_new takes it (one left out stays as it was); the results so far stay,
 // and the change counts from the next iteration on
@@ -10432,6 +10547,70 @@ mod tests {
         ] {
             assert!(err.contains("freed"), "{err}");
         }
+    }
+
+    // two sims' shared candidates, in the first's order, each with its change
+    // in the chance to win and in equity, the change's error from both sims'
+    // variances, its z, and whether that is past prune_z split over them; a
+    // sim against itself changes nothing
+    #[test]
+    fn two_sims_compare_their_shared_candidates() {
+        let lexicon = "tiny-sim-compare";
+        tiny_lexicon(lexicon);
+        let sim_of = |seed: u64| {
+            do_sim_new(&sim_new_request(&format!(
+                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":{seed}}}"#,
+                cat_board()
+            )))
+            .unwrap()
+        };
+        let (one, two) = (sim_of(7), sim_of(8));
+        do_sim_add(one, &format!("[{CATS},{PASS},{AT}]")).unwrap();
+        do_sim_add(two, &format!("[{PASS},{CATS}]")).unwrap();
+        let a = step(one, r#"{"iterations":20,"prune":false}"#);
+        let b = step(two, r#"{"iterations":30,"prune":false}"#);
+        let answer = report(&do_sim_compare(one, two, r#"{"prune_z":2.0}"#).unwrap());
+        // the noise z as the answer carries it, through serde_json both ways
+        let noise_z = serde_json::to_string(&move_picker::z_among(2.0, 2)).unwrap();
+        let noise_z: serde_json::Value = serde_json::from_str(&noise_z).unwrap();
+        assert_eq!(answer["noise_z"], noise_z);
+        let rows = answer["candidates"].as_array().unwrap();
+        // AT is the first sim's alone
+        assert_eq!(rows.len(), 2);
+        for (row, (i, j)) in rows.iter().zip([(0, 1), (1, 0)]) {
+            let (mine, theirs) = (&a["candidates"][i], &b["candidates"][j]);
+            assert_eq!(row["play"], mine["play"]);
+            for stat in ["win", "equity"] {
+                let mean = |c: &serde_json::Value| c[stat]["mean"].as_f64().unwrap();
+                let var = |c: &serde_json::Value| {
+                    c[stat]["variance"].as_f64().unwrap() / c["n"].as_f64().unwrap()
+                };
+                let change = mean(mine) - mean(theirs);
+                let error = (var(mine) + var(theirs)).sqrt();
+                let got = &row[stat];
+                assert!((got["change"].as_f64().unwrap() - change).abs() < 1e-9);
+                assert!((got["error"].as_f64().unwrap() - error).abs() < 1e-9);
+                if error > 0.0 {
+                    let z = got["z"].as_f64().unwrap();
+                    assert!((z - change / error).abs() < 1e-6);
+                    assert_eq!(got["beyond"], z.abs() > answer["noise_z"].as_f64().unwrap());
+                } else {
+                    assert!(got["z"].is_null() && got["beyond"] == false, "{got}");
+                }
+            }
+        }
+        let same = report(&do_sim_compare(one, one, r#"{"prune_z":2.0}"#).unwrap());
+        for row in same["candidates"].as_array().unwrap() {
+            for stat in ["win", "equity"] {
+                assert_eq!(row[stat]["change"], 0.0, "{row}");
+                assert_eq!(row[stat]["beyond"], false, "{row}");
+            }
+        }
+        // a freed sim is refused
+        do_sim_free(two).unwrap();
+        let err = do_sim_compare(one, two, r#"{"prune_z":2.0}"#).unwrap_err();
+        assert!(err.contains("freed"), "{err}");
+        do_sim_free(one).unwrap();
     }
 
     // each ply names the player playing it, the players taking turns from the

@@ -77,7 +77,7 @@ its handle, a whole number, and later calls name it:
     threats_free.
   sim: made by sim_new; changed by sim_add, sim_remove, sim_pause, sim_resume,
     sim_pin, sim_unpin, sim_set, and the id calls (sim_add_ids and the
-    others); stepped by sim_step; freed by sim_free.
+    others); stepped by sim_step; compared by sim_compare; freed by sim_free.
   endgame: made by endgame_new; stepped by endgame_step; ordered by
     endgame_prioritize; its table taken by a later endgame_new (warm_from);
     freed by endgame_free.
@@ -948,6 +948,38 @@ holds unseen and the opponent's rack in the sim. A refused change changes
 nothing. The answer is sim_step's with stepped 0.
 
 sim_free(handle) frees a sim, with all it holds, and answers undefined.
+
+sim_compare(handle, other, request) compares two sims' shared candidates, as a
+page compares a sim given the opponent's inferred leaves with one given
+random racks: two sims of the same position, made with the same plays (and
+pins), each stepped on its own. The sims are read, not stepped. The request:
+
+  prune_z: number, required. The prune_z the sims' steps are given.
+
+The answer:
+
+  {"noise_z":2.24,"candidates":[...]}
+
+  noise_z: prune_z split over the candidates compared, as a step splits it
+    over the candidates still running.
+  candidates: each candidate of the first sim the second holds too (the same
+    play, challenged off or not), in the order of the first; a candidate of
+    one sim alone is left out.
+
+Each candidate:
+
+  id: given only for a candidate named by id: its id in the first sim.
+  play: the candidate as a valued play, as sim_step gives it.
+  challenged_off: true, given only for a play challenged off.
+  win, equity: each the first sim's statistic less the second's, an object of
+    change, the difference of the means; error, its standard error, the root of
+    the sum of each sim's variance over its n, the two sims' rollouts taken
+    apart, not paired by iteration; z, change over error, or null where error
+    is 0; and beyond, true when z is past noise_z either way: the change is
+    beyond both sims' noise.
+
+A handle freed or never given is refused as for sim_step. The same handle may
+be given twice; every change is then 0.
 
 
 ENDGAMES
