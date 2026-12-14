@@ -778,11 +778,12 @@ of sim_new:
     made); under a cap without room for it, sim_new throws out_of_memory. A
     rollout's endgame search (endgame_search) values both sides by the sim's
     whole lexicon. The words are taken as given.
-  random_arm: true or false, required; false, as before this field. With
+  compare_random: true or false, required; false, as before this field. With
     true, each iteration also rolls every running candidate out with the
     opponent dealt a rack at random from the tiles unseen, nothing known or
-    kept of it, on the iteration's own seed, so that each candidate's two
-    rollouts of an iteration pair (each candidate's random field below).
+    kept of it, on the iteration's own seed and draws otherwise, so that each
+    candidate's two rollouts of an iteration pair (each candidate's change
+    field below).
   stratified: true or false, required. With true, as before this field, how
     many blanks each iteration deals the opponent is drawn at a point of the
     iteration's own spread through their chances (as wolges's sims draw it), so
@@ -849,16 +850,17 @@ chance to win, or in equity where both games are won or both lost.
 
 The answer:
 
-  {"iterations":40,"stepped":40,"candidates":[...]}
+  {"iterations":40,"stepped":40,"noise_z":null,"candidates":[...]}
 
   iterations: the sim's iterations in all.
   stepped: the iterations this step ran.
+  noise_z: null without compare_random, and where prune_z is null. With both,
+    prune_z split over the candidates both arms rolled out, as sim_compare
+    splits it over the candidates it compares.
   candidates: the candidates in the order they joined, each as below.
   out_of_memory: true, given only when the sim has run out of memory. It then
     runs no more iterations. Under max_memory_mb the step's rollouts grow
     within the cap; an iteration refused room is not counted.
-  noise_z: given only for a sim with random_arm, when the step gives prune_z:
-    prune_z split over the candidates still running, as pruning splits it.
 
 Each candidate:
 
@@ -899,18 +901,20 @@ Each candidate:
     opponent can hold (sim_new's exact_emptying). Each iteration then counts
     that value, so its statistics' variance is 0, and it plays no ply: its
     plies have n 0. False otherwise, and always for a play challenged off.
-  deals: given only when exact: how many racks the opponent can hold, each
-    rolled out once.
-  lost, tied: given only when exact: of those racks, how many the player to
-    move ends the game behind on, and level on; the rest it wins. Each rack
-    counts once, whatever its chance.
-  random: given only for a sim with random_arm: the candidate with the
-    opponent's rack as the sim holds it less with it random, on the iterations
-    both arms rolled it out, in win and in equity, each an object of n, those
-    iterations; change, the mean of the paired differences; error, that mean's
-    standard error, the root of their variance over n; z, change over error, or
-    null where error is 0; and beyond, given only with noise_z, true when z is
-    past noise_z either way.
+  deals: when exact, how many racks the opponent can hold, each rolled out
+    once (each by the rollout's moves, not solved); 0 when not exact.
+  lost, tied: when exact, of those racks, how many the player to move ends the
+    game behind on, and level on; the rest it wins. Each rack counts once,
+    whatever its chance. 0 when not exact.
+  change: null without compare_random. With it, the candidate with the
+    opponent's rack as the sim holds it less with that rack random, on the
+    iterations both rolled it out, paired by iteration: an object of n, those
+    iterations; equity and win, the means of the paired differences in equity
+    and in the chance to win; equity_se and win_se, those means' standard
+    errors, the root of the differences' variance over n; z, win over win_se
+    (on the chance to win, not equity), or 0 where win_se is 0; and beyond,
+    true when z is past noise_z either way (false where win_se is 0 or noise_z
+    is null).
 
 sim_step throws out_of_memory where its answer does not fit.
 

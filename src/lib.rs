@@ -1950,7 +1950,7 @@ struct SimNewRequest {
     emptying_search: Option<SimEmptyingSearch>,
     exact_emptying: bool,           // emptying plays valued over every deal
     opponent_unknown: Vec<Vec<u8>>, // words it never forms
-    random_arm: bool,               // also rolled with a random rack
+    compare_random: bool,           // also rolled with a random rack
     stratified: bool,               // blanks dealt by stratum
 }
 
@@ -2632,19 +2632,26 @@ impl Sim {
         Ok(stepped)
     }
 
-    // prune_z: the step's, to tell a paired change beyond the noise by
     fn report(
         &self,
         stepped: u64,
-        against: Option<usize>,
+        (against, prune_z): (Option<usize>, Option<f64>),
         compact: bool,
-        prune_z: Option<f64>,
     ) -> SimReport<'_> {
-        let running = (self.candidates.iter())
-            .filter(|c| c.state == SimState::Running)
-            .count();
-        let noise_z = prune_z.map(|z| move_picker::z_among(z, running));
         let weight = self.simmer.win_prob_weightage();
+        // prune_z split over the candidates rolled out by both arms, as
+        // sim_compare splits it over the candidates it compares
+        let noise_z = (prune_z.filter(|_| self.random.is_some())).map(|z| {
+            let changed = (self.candidates.iter())
+                .filter(|c| {
+                    let wins = (&c.wins, &c.random_wins);
+                    let diff =
+                        move_picker::paired_difference(wins.0, c.first_iter, wins.1, c.first_iter);
+                    diff.count() > 0.0
+                })
+                .count();
+            move_picker::z_among(z, changed)
+        });
         let other = against.and_then(|i| self.candidates.get(i));
         // every ply of the sim's is reported, one no rollout has reached yet
         // as an empty one; a sim to the game's end, every ply a rollout
@@ -2658,8 +2665,8 @@ impl Sim {
         SimReport {
             iterations: self.iterations,
             out_of_memory: self.out_of_memory,
-            noise_z: noise_z.filter(|_| self.random.is_some()),
             stepped,
+            noise_z,
             candidates: SimCandidatesJson {
                 candidates: &self.candidates,
                 simmer: &self.simmer,
@@ -2687,8 +2694,8 @@ struct SimCandidatesJson<'a> {
     other: Option<&'a SimCandidate>,
     turn: usize, // the player to move
     num_players: usize,
-    random: bool,         // the sim has a random arm
-    noise_z: Option<f64>, // prune_z split over those running
+    random: bool, // the sim has a random arm
+    noise_z: Option<f64>,
 }
 
 impl serde::Serialize for SimCandidatesJson<'_> {
@@ -2699,6 +2706,7 @@ impl serde::Serialize for SimCandidatesJson<'_> {
                 .then(|| self.simmer.exact_row(&c.play))
                 .flatten()
                 .flatten();
+            // the paired differences' count, mean, and its standard error
             let paired = |mine: &[f64], random: &[f64]| {
                 let diff = move_picker::paired_difference(mine, c.first_iter, random, c.first_iter);
                 let n = diff.count();
@@ -2707,25 +2715,29 @@ impl serde::Serialize for SimCandidatesJson<'_> {
                 } else {
                     0.0
                 };
-                let change = diff.mean();
-                let z = (error > 0.0).then(|| change / error);
-                SimPairedChange {
-                    n: n as u64,
-                    change,
-                    error,
-                    z,
-                    beyond: self.noise_z.map(|noise| z.is_some_and(|z| z.abs() > noise)),
-                }
+                (n as u64, diff.mean(), error)
             };
             SimCandidateReport {
-                random: self.random.then(|| SimRandomArm {
-                    win: paired(&c.wins, &c.random_wins),
-                    equity: paired(&c.equities, &c.random_equities),
+                change: self.random.then(|| {
+                    let (n, equity, equity_se) = paired(&c.equities, &c.random_equities);
+                    let (_, win, win_se) = paired(&c.wins, &c.random_wins);
+                    SimChangeFromRandom {
+                        n,
+                        equity,
+                        equity_se,
+                        win,
+                        win_se,
+                        z: if win_se > 0.0 { win / win_se } else { 0.0 },
+                        beyond: win_se > 0.0
+                            && self
+                                .noise_z
+                                .is_some_and(|noise_z| (win / win_se).abs() > noise_z),
+                    }
                 }),
                 exact: exact.is_some(),
-                deals: exact.map(|row| row.deals),
-                lost: exact.map(|row| row.lost),
-                tied: exact.map(|row| row.tied),
+                deals: exact.map_or(0, |row| row.deals as u64),
+                lost: exact.map_or(0, |row| row.lost as u64),
+                tied: exact.map_or(0, |row| row.tied as u64),
                 id: c.id.filter(|_| self.compact),
                 static_equity: c.id.filter(|_| self.compact).map(|_| c.static_equity),
                 play: (!self.compact || c.id.is_none()).then(|| kibitzer::JsonPlayRefWithEquity {
@@ -2976,48 +2988,39 @@ struct SimCandidateReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     against: Option<SimAgainst>,
     exact: bool, // valued over every deal (exact_emptying)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deals: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lost: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tied: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    random: Option<SimRandomArm>, // less the random arm's, paired
+    deals: u64,
+    lost: u64,
+    tied: u64,
+    change: Option<SimChangeFromRandom>, // less the random arm's, paired
 }
 
-// a candidate's chance to win and equity, the sim's less the random arm's
+// a candidate's equity and chance to win, the sim's less the random arm's on
+// the n iterations both rolled it out: each the mean of the paired differences
+// and its standard error, z, the change in the chance to win over its standard
+// error (0 where that error is 0), and whether z is past the step's noise_z
+// either way
 #[derive(serde::Serialize)]
-struct SimRandomArm {
-    win: SimPairedChange,
-    equity: SimPairedChange,
-}
-
-// a paired difference: over the n iterations both arms rolled it out, its mean
-// change, that mean's standard error, their quotient (none where the error is
-// 0), and, where the step gave a prune_z, whether that quotient is past it
-// split over the candidates running
-#[derive(serde::Serialize)]
-struct SimPairedChange {
+struct SimChangeFromRandom {
     n: u64,
-    change: f64,
-    error: f64,
-    z: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    beyond: Option<bool>,
+    equity: f64,
+    equity_se: f64,
+    win: f64,
+    win_se: f64,
+    z: f64,
+    beyond: bool,
 }
 
-// sim_step's answer: the sim's iterations in all and in this step, and its
-// candidates in the order they joined
+// sim_step's answer: the sim's iterations in all and in this step, the step's
+// prune_z split over the candidates with a change from the random arm (none
+// without one), and its candidates in the order they joined
 #[derive(serde::Serialize)]
 struct SimReport<'a> {
     iterations: u64,
     stepped: u64,
+    noise_z: Option<f64>,
     candidates: SimCandidatesJson<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     out_of_memory: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    noise_z: Option<f64>, // prune_z split over the candidates running
 }
 
 // a new sim's handle
@@ -3030,7 +3033,9 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let req = serde_json::from_str::<SimNewRequest>(req_str).map_err(err_to_str)?;
     let policy = rollout_policy(&req)?;
     // the random arm's own, alike
-    let random_policy = req.random_arm.then(|| rollout_policy(&req)).transpose()?;
+    let random_policy = (req.compare_random)
+        .then(|| rollout_policy(&req))
+        .transpose()?;
     let Tables {
         kwg,
         klv,
@@ -5497,8 +5502,11 @@ fn do_sim_step(handle: u32, req_str: &str, now: impl Fn() -> f64) -> Result<Stri
     let stepped = sim.step(iterations, pruning, || {
         deadline.is_some_and(|deadline| now() >= deadline)
     })?;
-    let report = sim.report(stepped, against, req.compact, req.prune_z);
-    try_json_kept(&sim.game_config, &report)?.ok_or_else(|| OUT_OF_MEMORY.into())
+    try_json_kept(
+        &sim.game_config,
+        &sim.report(stepped, (against, req.prune_z), req.compact),
+    )?
+    .ok_or_else(|| OUT_OF_MEMORY.into())
 }
 
 const STANDING_ABSENT: u8 = 0;
@@ -6058,7 +6066,7 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             )
             .map_err(wolges_err)?;
     }
-    serde_json::to_string(&sim.report(0, None, false, None)).map_err(err_to_str)
+    serde_json::to_string(&sim.report(0, (None, None), false)).map_err(err_to_str)
 }
 
 fn do_sim_free(handle: u32) -> Result<(), String> {
@@ -8372,7 +8380,7 @@ mod tests {
                 "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
                 "max_memory_mb": null, "pruned": false, "positional": null,
                 "endgame_search": null, "emptying_search": null, "exact_emptying": false,
-                "opponent_unknown": [], "random_arm": false, "stratified": true,
+                "opponent_unknown": [], "compare_random": false, "stratified": true,
             }),
             given,
         )
@@ -11122,55 +11130,65 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
-    // with random_arm, each candidate is also rolled out with the opponent's
-    // rack random, paired by iteration: where nothing of that rack is known,
-    // the two arms are one, so every change is 0, of no error, and no z; the
-    // step's prune_z, split over the candidates running, is said as noise_z
+    // with compare_random, each candidate is also rolled out with the
+    // opponent's rack random, paired by iteration: where nothing of that rack
+    // is known, the two arms are one, so every change is 0, of no error, z 0,
+    // and none beyond noise_z, the step's prune_z split over the candidates
+    // (z_among); without it, change and noise_z are null
     #[test]
     fn a_sims_random_arm_pairs_each_candidate_with_itself() {
         let lexicon = "tiny-sim-random-arm";
         tiny_lexicon(lexicon);
         let request = |known: &str| {
             sim_new_request(&format!(
-                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7,"random_arm":true,"known":{known}}}"#,
+                r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":2,"seed":7,"compare_random":true,"known":{known}}}"#,
                 cat_board()
             ))
         };
         let sim = do_sim_new(&request("[]")).unwrap();
         do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
-        let answer = step(sim, r#"{"iterations":12,"prune":false,"prune_z":2.0}"#);
+        let stepped = r#"{"iterations":12,"prune":false,"prune_z":2.0}"#;
+        let answer = step(sim, stepped);
         // the split as the answer's JSON carries it
         let noise_z = serde_json::to_string(&move_picker::z_among(2.0, 2)).unwrap();
         let noise_z = serde_json::from_str::<f64>(&noise_z).unwrap();
         assert_eq!(answer["noise_z"].as_f64(), Some(noise_z), "{answer}");
         for c in answer["candidates"].as_array().unwrap() {
-            for stat in ["win", "equity"] {
-                let paired = &c["random"][stat];
-                assert_eq!(paired["n"], 12, "{c}");
-                assert_eq!(paired["change"], 0.0, "{c}");
-                assert_eq!(paired["error"], 0.0, "{c}");
-                assert!(paired["z"].is_null() && paired["beyond"] == false, "{c}");
+            let change = &c["change"];
+            assert_eq!(change["n"], 12, "{c}");
+            for field in ["equity", "equity_se", "win", "win_se", "z"] {
+                assert_eq!(change[field], 0.0, "{c}");
             }
+            assert_eq!(change["beyond"], false, "{c}");
         }
         do_sim_free(sim).unwrap();
         // with tiles known, the arms differ, each pair on the same iteration
         let sim = do_sim_new(&request(&format!("[{S},{E}]"))).unwrap();
         do_sim_add(sim, &format!("[{CATS},{PASS}]")).unwrap();
-        let answer = step(sim, r#"{"iterations":12,"prune":false}"#);
-        assert!(answer.get("noise_z").is_none(), "{answer}");
+        let answer = step(sim, stepped);
+        assert_eq!(answer["noise_z"].as_f64(), Some(noise_z), "{answer}");
         for c in answer["candidates"].as_array().unwrap() {
-            let paired = &c["random"]["equity"];
-            assert_eq!(paired["n"], 12, "{c}");
-            assert!(paired.get("beyond").is_none(), "{c}");
+            let change = &c["change"];
+            let (win, win_se) = (
+                change["win"].as_f64().unwrap(),
+                change["win_se"].as_f64().unwrap(),
+            );
+            let z = if win_se > 0.0 { win / win_se } else { 0.0 };
+            assert!((change["z"].as_f64().unwrap() - z).abs() < 1e-9, "{c}");
+            let beyond = win_se > 0.0 && z.abs() > noise_z;
+            assert_eq!(change["beyond"], beyond, "{c}");
+            assert!(change["equity_se"].as_f64().unwrap() >= 0.0, "{c}");
         }
         do_sim_free(sim).unwrap();
         // without the arm, no candidate says it
-        let sim =
-            do_sim_new(&request("[]").replace(r#""random_arm":true"#, r#""random_arm":false"#))
-                .unwrap();
+        let sim = do_sim_new(
+            &request("[]").replace(r#""compare_random":true"#, r#""compare_random":false"#),
+        )
+        .unwrap();
         do_sim_add(sim, &format!("[{PASS}]")).unwrap();
-        let answer = step(sim, r#"{"iterations":1,"prune":false}"#);
-        assert!(answer["candidates"][0].get("random").is_none(), "{answer}");
+        let answer = step(sim, r#"{"iterations":1,"prune":false,"prune_z":2.0}"#);
+        assert!(answer["candidates"][0]["change"].is_null(), "{answer}");
+        assert!(answer["noise_z"].is_null(), "{answer}");
         do_sim_free(sim).unwrap();
     }
 
@@ -11349,7 +11367,7 @@ mod tests {
             let pass = &answer["candidates"][1];
             assert_eq!(cats["exact"], exact_emptying, "{cats}");
             assert_eq!(pass["exact"], false, "{pass}");
-            assert!(pass.get("deals").is_none(), "{pass}");
+            assert_eq!(pass["deals"], 0, "{pass}");
             if exact_emptying {
                 assert_eq!(cats["deals"], others.len(), "{cats}");
                 let lost = cats["lost"].as_u64().unwrap();
@@ -11361,7 +11379,7 @@ mod tests {
                 let plies = cats["plies"].as_array().unwrap();
                 assert!(plies.iter().all(|ply| ply["n"] == 0), "{cats}");
             } else {
-                assert!(cats.get("deals").is_none(), "{cats}");
+                assert_eq!(cats["deals"], 0, "{cats}");
             }
             do_sim_free(sim).unwrap();
         }
@@ -14583,20 +14601,27 @@ mod tests {
         );
         let sim = cat_sim("tiny-stable-keys-sim");
         let stepped = step(sim, r#"{"iterations":4,"prune":false}"#);
-        assert_eq!(keys_of(&stepped), ["candidates", "iterations", "stepped"]);
+        assert_eq!(
+            keys_of(&stepped),
+            ["candidates", "iterations", "noise_z", "stepped"]
+        );
         let candidate = &stepped["candidates"][0];
         assert_eq!(
             keys_of(candidate),
             [
+                "change",
+                "deals",
                 "equity",
                 "exact",
                 "leaves",
+                "lost",
                 "n",
                 "objective",
                 "play",
                 "plies",
                 "spread",
                 "state",
+                "tied",
                 "win"
             ]
         );
