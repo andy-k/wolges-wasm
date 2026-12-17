@@ -2,7 +2,8 @@
 
 use super::{
     CACHED_GAME_CONFIG, CACHED_KWG, CachedKwg, CachedRules, OUT_OF_MEMORY, PlayScoreRoom, SimPlay,
-    Taken, equity, err_to_str, fash, game_state, kibitzer, movegen, wasm_bindgen, wolges_err,
+    Taken, equity, err_to_str, error, fash, game_state, kibitzer, movegen, wasm_bindgen,
+    wolges_err,
 };
 use std::hash::BuildHasher;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -122,8 +123,8 @@ pub(crate) fn do_new(req_str: &str) -> Result<u32, String> {
         .ok_or("missing kwg")?;
     if !kwg.fits_alphabet(rules.alphabet().len()) {
         return Err(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     let rack_size = rules.rack_size() as usize;

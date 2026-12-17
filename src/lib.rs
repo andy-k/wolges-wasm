@@ -176,8 +176,8 @@ pub fn do_this_on_startup() -> Result<(), JsValue> {
     Ok(())
 }
 
-fn err_to_str<T: std::fmt::Debug>(x: T) -> String {
-    format!("{x:?}")
+fn err_to_str<T: std::fmt::Display>(x: T) -> String {
+    x.to_string()
 }
 
 // a wolges error as its message, which Debug would quote; memory it was
@@ -701,14 +701,14 @@ fn do_analyze(req: AnalyzeRequest, kwg: &CachedKwg) -> Result<String, String> {
     }
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return_js_error!(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     if !klv.fits_alphabet(game_config.alphabet().len()) {
         return_js_error!(format!(
-            "leave: has tiles the {:?} rules do not have",
-            req.rules
+            "leave: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
 
@@ -829,14 +829,14 @@ fn do_play_score(req: ScoreRequest, kwg: &CachedKwg) -> Result<String, JsValue> 
 
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return_js_error!(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     if !klv.fits_alphabet(game_config.alphabet().len()) {
         return_js_error!(format!(
-            "leave: has tiles the {:?} rules do not have",
-            req.rules
+            "leave: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
 
@@ -1035,11 +1035,15 @@ fn tables(lexicon: &str, leave: &str, rules: &str) -> Result<Tables, String> {
     let alphabet_len = game_config.alphabet().len();
     if !kwg.fits_alphabet(alphabet_len) {
         return Err(format!(
-            "lexicon: has tiles the {rules:?} rules do not have"
+            "lexicon: has tiles the {rules} rules do not have",
+            rules = error::Quoted(&rules)
         ));
     }
     if !klv.fits_alphabet(alphabet_len) {
-        return Err(format!("leave: has tiles the {rules:?} rules do not have"));
+        return Err(format!(
+            "leave: has tiles the {rules} rules do not have",
+            rules = error::Quoted(&rules)
+        ));
     }
     Ok(Tables {
         kwg,
@@ -1267,8 +1271,8 @@ fn do_hooks(req_str: &str) -> Result<String, String> {
     .ok_or("missing game_config")?;
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return Err(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     let mut kibitzer = kibitzer::Kibitzer::new();
@@ -3057,9 +3061,9 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| {
             format!(
-                "scores: each must be within {} points, found {:?}",
+                "scores: each must be within {} points, found [{}]",
                 i32::MAX / equity::SCALE,
-                req.scores
+                error::Joined(&req.scores, ", ")
             )
         })?;
 
@@ -3300,7 +3304,8 @@ fn check_known(
             Some(count) if *count > 0 => *count -= 1,
             _ => {
                 return Err(format!(
-                    "{what}: {known:?} are not all among the tiles unseen"
+                    "{what}: [{}] are not all among the tiles unseen",
+                    error::Joined(known, ", ")
                 ));
             }
         }
@@ -3415,7 +3420,8 @@ fn opponent_leaves(
                 Some(count) if *count > 0 => *count -= 1,
                 _ => {
                     return Err(format!(
-                        "inferred: leave {i}, {leave:?}, is not all among the tiles unseen"
+                        "inferred: leave {i}, [{}], is not all among the tiles unseen",
+                        error::Joined(leave, ", ")
                     ));
                 }
             }
@@ -4516,8 +4522,8 @@ fn threats_with(
 ) -> Result<Threats, String> {
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return Err(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     let rack_size = game_config.rack_size() as usize;
@@ -7516,8 +7522,8 @@ fn do_endgame_new(
     .ok_or("missing game_config")?;
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return Err(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     if game_config.num_players() != 2 {
@@ -7550,9 +7556,9 @@ fn do_endgame_new(
         .and_then(|scores| scores[turn].checked_sub(scores[1 - turn]))
         .ok_or_else(|| {
             format!(
-                "scores: each must be within {} points, and their difference too, found {:?}",
+                "scores: each must be within {} points, and their difference too, found [{}]",
                 i32::MAX / equity::SCALE,
-                req.scores
+                error::Joined(&req.scores, ", ")
             )
         })?;
     // a cap past what the page can have is never reached
@@ -7605,8 +7611,16 @@ fn do_endgame_new(
             Some("adversarial") => endgame::PegModel::Adversarial,
             Some("cooperative") => endgame::PegModel::Cooperative,
             found => {
+                let quoted;
+                let found: &dyn std::fmt::Display = match found {
+                    Some(found) => {
+                        quoted = error::Quoted(found);
+                        &quoted
+                    }
+                    None => &"none",
+                };
                 return Err(format!(
-                    "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with {bag} tiles in the bag, found {found:?}"
+                    "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with {bag} tiles in the bag, found {found}"
                 ));
             }
         };
@@ -7620,7 +7634,10 @@ fn do_endgame_new(
             }
         };
         if exchanges.iter().any(|&made| made < 0) {
-            return Err(format!("exchanges: each must be >= 0, found {exchanges:?}"));
+            return Err(format!(
+                "exchanges: each must be >= 0, found [{}]",
+                error::Joined(&exchanges, ", ")
+            ));
         }
         // the opponent's rack is full with a tile in the bag
         check_known("known", &req.known, rack_size, &unseen)?;
@@ -8206,7 +8223,7 @@ fn bag_orders_request(req_str: &str) -> Result<BagOrdersAsked, String> {
     let end = req_str.trim_end();
     let line = end.matches('\n').count() + 1;
     let column = end.len() - end.rfind('\n').map_or(0, |at| at + 1);
-    let refused = |message: String| format!("Error({message:?}, line: {line}, column: {column})");
+    let refused = |message: String| format!("{message} at line {line} column {column}");
     let field =
         |name: &str| (req.get(name)).ok_or_else(|| refused(format!("missing field `{name}`")));
     let read = |e: serde_json::Error| refused(e.to_string());
@@ -8572,8 +8589,8 @@ fn do_build_kbwg(req_str: &str, memory: fn() -> usize) -> Result<Vec<u8>, String
         .ok_or("missing game_config")?;
     if !kwg.fits_alphabet(game_config.alphabet().len()) {
         return Err(format!(
-            "lexicon: has tiles the {:?} rules do not have",
-            req.rules
+            "lexicon: has tiles the {} rules do not have",
+            error::Quoted(&req.rules)
         ));
     }
     let limit = req.max_memory_mb.map(|mb| endgame::MemoryLimit {
@@ -14348,13 +14365,13 @@ mod tests {
                 &full[..],
                 &[A, T, E, S, E, A, T, E, E][..],
                 r#","exchanges":[0,0]"#,
-                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found None",
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found none",
             ),
             (
                 &full[..],
                 &[A, T, E, S, E, A, T, E, E][..],
                 r#","model":"blind","exchanges":[0,0]"#,
-                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found Some(\"blind\")",
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found \"blind\"",
             ),
             (
                 &full[..],
