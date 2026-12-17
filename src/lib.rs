@@ -13425,16 +13425,18 @@ mod tests {
     // an endgame whose step reached its cap on a page whose memory grew past
     // the cap (as memory.size, which never shrinks, does), freed: a new
     // endgame under the same cap is made and solves, what the freed one left
-    // within the page the new one's to take
+    // within the page the new one's to take; every measure fixed, so the
+    // tests running beside it, which share the program's count of bytes held,
+    // cannot move it
     #[test]
     fn a_freed_endgame_leaves_the_pages_memory_to_the_next() {
         // the page's memory, grown past the cap of 4 MiB and kept so
         fn grown() -> usize {
-            held_bytes() + (8 << 20)
+            8 << 20
         }
         // the bytes held, as the step's cap reads them: past even the page's
         fn over() -> usize {
-            held_bytes() + (16 << 20)
+            16 << 20
         }
         let rack = [S, B, D, F, G, H, I];
         let others = [E, S, B, D, F, G, H, I, J];
@@ -13453,8 +13455,15 @@ mod tests {
         );
         assert_eq!(report(&step.unwrap())["out_of_memory"], true);
         do_endgame_free(handle).unwrap();
-        let again = do_endgame_new(&req, page_memory, grown).unwrap();
-        let answer = endgame_step(again, r#"{"ms":null}"#);
+        // the freed endgame's bytes given back: the new one holds none yet
+        let again = do_endgame_new(&req, none_held, grown).unwrap();
+        let step = do_endgame_step(
+            again,
+            &endgame_step_request(r#"{"ms":null}"#),
+            frozen,
+            none_held,
+        );
+        let answer = report(&step.unwrap());
         assert_eq!(answer["exact"], true, "{answer}");
         do_endgame_free(again).unwrap();
     }
