@@ -8100,7 +8100,7 @@ fn do_endgame_step(
             (a.out_of_memory, a.out_of_memory_in) = (was, was_in);
             return answer;
         }
-        Err(missing) => return Err(format!("draws_of: no rows, {missing:?}")),
+        Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
     };
     let draws = bag_draws(&rows.hypotheses, &rows.wins, &rows.draws, lead);
     if let Some(range) = req.candidates_range {
