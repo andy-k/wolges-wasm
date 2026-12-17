@@ -2210,7 +2210,7 @@ struct RandomArm {
 // a sim's cap of max_memory_mb, read as an endgame's is
 fn sim_memory(max_memory_mb: Option<usize>) -> Result<Option<endgame::MemoryLimit>, String> {
     Ok(max_memory_mb.map(|mb| endgame::MemoryLimit {
-        bytes: mb.saturating_mul(1 << 20),
+        bytes: cap_bytes(mb.saturating_mul(1 << 20), page_size()),
         held: page_memory,
         reserved: Some(&RESERVED),
     }))
@@ -6158,16 +6158,28 @@ pub fn memory_held() -> f64 {
     held_bytes() as f64
 }
 
-// the bytes of the wasm's whole linear memory, as an endgame's memory cap
-// counts them
-#[cfg(target_arch = "wasm32")]
+// the bytes an endgame's or a sim's cap counts as held: the allocator's
 fn page_memory() -> usize {
+    held_bytes()
+}
+
+// the bytes of the wasm's whole linear memory, which only grows
+#[cfg(target_arch = "wasm32")]
+fn page_size() -> usize {
     core::arch::wasm32::memory_size(0) * 65536
 }
 
+// off a page, none
 #[cfg(not(target_arch = "wasm32"))]
-fn page_memory() -> usize {
-    held_bytes()
+fn page_size() -> usize {
+    0
+}
+
+// a cap of these bytes over a page of so many: the page's where it has grown
+// past the cap, as a page never gives memory back, so what an endgame or a sim
+// freed within it is the next one's to take
+fn cap_bytes(cap: usize, page: usize) -> usize {
+    cap.max(page)
 }
 
 // the page's clock as an endgame reads it: performance.now, as a sim's step's
@@ -6539,7 +6551,8 @@ struct Endgame {
     pass_turns: u16,
     zero_turns: u16,
     max_memory: Option<usize>,
-    reserve: usize, // the table's bytes a first step reserves, 0 for none
+    page: fn() -> usize, // the page's memory, which the cap is at least
+    reserve: usize,      // the table's bytes a first step reserves, 0 for none
     table: Option<endgame::KeptTable>,
     // the solver earlier steps kept, taken apart from what it borrows
     solver: Option<endgame::KeptSolver<kwg::Node24, u32, false, false, true>>,
@@ -6662,7 +6675,7 @@ impl Endgame {
     // the step's cap, held as memory counts it (none: no cap)
     fn cap(&self, memory: fn() -> usize) -> Option<endgame::MemoryLimit> {
         (self.max_memory).map(|bytes| endgame::MemoryLimit {
-            bytes,
+            bytes: cap_bytes(bytes, (self.page)()),
             held: memory,
             reserved: Some(&RESERVED),
         })
@@ -6673,7 +6686,8 @@ impl Endgame {
     // new ones, so the reserving never passes it
     fn reserve_in(&self, memory: fn() -> usize) -> usize {
         self.max_memory.map_or(self.reserve, |bytes| {
-            self.reserve.min(bytes.saturating_sub(memory()) / 2)
+            self.reserve
+                .min(cap_bytes(bytes, (self.page)()).saturating_sub(memory()) / 2)
         })
     }
 
@@ -6796,7 +6810,8 @@ impl Endgame {
         // stopped short of the orders asked: by the time asked (an order's
         // solve it stopped refused too), the orders walked kept and the rest
         // unwalked, else by the cap
-        let capped = self.max_memory.is_some_and(|bytes| memory() >= bytes);
+        let capped =
+            (self.max_memory).is_some_and(|bytes| memory() >= cap_bytes(bytes, (self.page)()));
         let timed_out = time.is_some_and(|time| clock().saturating_sub(began) >= time);
         let found = match found {
             Err(_) if timed_out && !capped => Ok(false),
@@ -7478,10 +7493,14 @@ fn json_play_hash(hasher: &fash::MyHasherDefault, play: &kibitzer::JsonPlay) -> 
 // a new endgame's handle
 #[wasm_bindgen]
 pub fn endgame_new(req_str: String) -> Result<u32, JsValue> {
-    Ok(do_endgame_new(&req_str, page_memory)?)
+    Ok(do_endgame_new(&req_str, page_memory, page_size)?)
 }
 
-fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
+fn do_endgame_new(
+    req_str: &str,
+    memory: fn() -> usize,
+    page: fn() -> usize,
+) -> Result<u32, String> {
     let req = serde_json::from_str::<EndgameNewRequest>(req_str).map_err(err_to_str)?;
     let kwg = (CACHED_KWG
         .read()
@@ -7541,7 +7560,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
     // shifted would wrap to none)
     let max_memory = req.max_memory_mb.map(|mb| mb.saturating_mul(1 << 20));
     let limit = max_memory.map(|bytes| endgame::MemoryLimit {
-        bytes,
+        bytes: cap_bytes(bytes, page()),
         held: memory,
         reserved: Some(&RESERVED),
     });
@@ -7755,7 +7774,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         ),
     };
     let reserve = (req.reserve_mb.unwrap_or(0).saturating_mul(1 << 20))
-        .min(max_memory.map_or(usize::MAX, |bytes| bytes / 2));
+        .min(max_memory.map_or(usize::MAX, |bytes| cap_bytes(bytes, page()) / 2));
     let endgame = Endgame {
         shortlist,
         priority: None,
@@ -7780,6 +7799,7 @@ fn do_endgame_new(req_str: &str, memory: fn() -> usize) -> Result<u32, String> {
         pass_turns: req.pass_turns,
         zero_turns: req.zero_turns,
         max_memory,
+        page,
         reserve,
         table,
         solver: None,
@@ -8557,7 +8577,7 @@ fn do_build_kbwg(req_str: &str, memory: fn() -> usize) -> Result<Vec<u8>, String
         ));
     }
     let limit = req.max_memory_mb.map(|mb| endgame::MemoryLimit {
-        bytes: mb.saturating_mul(1 << 20),
+        bytes: cap_bytes(mb.saturating_mul(1 << 20), page_size()),
         held: memory,
         reserved: Some(&RESERVED),
     });
@@ -11853,12 +11873,18 @@ mod tests {
                 late_board(&racks)
             )),
             none_held,
+            no_page,
         )
     }
 
     // a program's memory read as holding nothing, so that an endgame made
     // under a cap smaller than the tests hold is not refused for it
     fn none_held() -> usize {
+        0
+    }
+
+    // a page's memory as none, so an endgame's cap is its own
+    fn no_page() -> usize {
         0
     }
 
@@ -11946,8 +11972,12 @@ mod tests {
             "plies": 2,
             "seed": 7,
         });
-        let reference =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let reference = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         let play = &full["candidates"]
@@ -11971,8 +12001,12 @@ mod tests {
         );
         do_sim_free(sim).unwrap();
 
-        let endgame =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let endgame = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         do_endgame_prioritize(endgame, &[ids[1]]).unwrap();
         assert!(do_endgame_prioritize(endgame, &[u32::MAX]).is_err());
         let saved = ENDGAMES.lock().unwrap().live[&endgame].priority.clone();
@@ -11996,14 +12030,24 @@ mod tests {
         do_endgame_free(endgame).unwrap();
 
         request["root_ids"] = serde_json::json!([ids[0]]);
-        let fixed = do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let fixed = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let one = endgame_step(fixed, r#"{"ms":60000}"#);
         assert_eq!(one["exact"], true);
         assert_eq!(one["play"], *play);
         assert_eq!(one["candidates"].as_array().unwrap().len(), 1);
         do_endgame_free(fixed).unwrap();
         request["root_ids"] = serde_json::json!([ids[1], ids[1]]);
-        let twice = do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let twice = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let answer = endgame_step(twice, r#"{"ms":60000}"#);
         assert_eq!(answer["candidates"].as_array().unwrap().len(), 1);
         do_endgame_free(twice).unwrap();
@@ -12030,8 +12074,12 @@ mod tests {
             "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
             "pass_turns": 0, "model": "random_draws", "exchanges": [0, 0], "cuts": false,
         });
-        let reference =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let reference = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         let rows = full["candidates"].as_array().unwrap();
@@ -12041,8 +12089,12 @@ mod tests {
             report(&do_endgame_change(endgame, &format!("[{first}]"), change).unwrap())[0]["was"]
                 .clone()
         };
-        let endgame =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let endgame = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         assert_eq!(change(endgame, SimChange::Pause), "running");
         assert_eq!(change(endgame, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
@@ -12060,8 +12112,12 @@ mod tests {
         let ids =
             shortlist::do_add(shortlist, &format!("[{}]", sim_play(&first.to_string()))).unwrap();
         request["shortlist"] = serde_json::json!(shortlist);
-        let endgame =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let endgame = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         endgame_step(endgame, r#"{"ms":60000}"#);
         assert_eq!(
             do_endgame_change_ids(endgame, &ids, SimChange::Remove).unwrap(),
@@ -12086,8 +12142,12 @@ mod tests {
         let one = [S, B, D, F, G, H, I, E, S, B, D, F, G, H, I];
         request["board"] = report(&late_board(&one));
         request.as_object_mut().unwrap().remove("shortlist");
-        let reference =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let reference = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let full = endgame_step(reference, r#"{"ms":60000}"#);
         assert_eq!(full["exact"], true);
         assert_eq!(full["bag"], 1);
@@ -12098,8 +12158,12 @@ mod tests {
             report(&do_endgame_change(endgame, &format!("[{first}]"), change).unwrap())[0]["was"]
                 .clone()
         };
-        let endgame =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let endgame = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         assert_eq!(change(endgame, SimChange::Pause), "running");
         assert_eq!(change(endgame, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
@@ -12133,8 +12197,12 @@ mod tests {
             "pass_turns": 0,
         });
         let step = r#"{"ms":60000,"first_moves_ms":60000}"#;
-        let reference =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let reference = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         let full = endgame_step(reference, step);
         assert_eq!(full["exact"], true);
         assert_eq!(full["bag"], 0);
@@ -12151,8 +12219,12 @@ mod tests {
         let answered = |a: &serde_json::Value| {
             ["play", "value", "exact", "candidates"].map(|key| a[key].clone())
         };
-        let endgame =
-            do_endgame_new(&endgame_new_request(&request.to_string()), none_held).unwrap();
+        let endgame = do_endgame_new(
+            &endgame_new_request(&request.to_string()),
+            none_held,
+            no_page,
+        )
+        .unwrap();
         assert_eq!(change(endgame, &first, SimChange::Pause), "running");
         assert_eq!(change(endgame, &first, SimChange::Resume), "paused");
         assert_eq!(endgame_step(endgame, step), full);
@@ -12222,8 +12294,12 @@ mod tests {
                 let ids = shortlist::do_add(shortlist, &format!("[{PASS}]")).unwrap();
                 let mut attached = request.clone();
                 attached["shortlist"] = serde_json::json!(shortlist);
-                let endgame =
-                    do_endgame_new(&endgame_new_request(&attached.to_string()), none_held).unwrap();
+                let endgame = do_endgame_new(
+                    &endgame_new_request(&attached.to_string()),
+                    none_held,
+                    no_page,
+                )
+                .unwrap();
                 do_endgame_prioritize(endgame, &ids).unwrap();
                 shortlist::do_free(shortlist).unwrap();
                 endgame
@@ -12251,7 +12327,7 @@ mod tests {
             "rules": rules, "scores": [0, 0], "turn": 0, "zero_turns": 0, "pass_turns": 0,
         });
         let make = |req: &serde_json::Value| {
-            do_endgame_new(&endgame_new_request(&req.to_string()), none_held)
+            do_endgame_new(&endgame_new_request(&req.to_string()), none_held, no_page)
         };
         assert!(make(&request).unwrap_err().starts_with("model:"));
         request["model"] = serde_json::json!("random_draws");
@@ -12645,7 +12721,7 @@ mod tests {
                     &endgame_new_request(&format!(
                         r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
                     )),
-                    held_bytes,
+                    held_bytes, no_page,
                 )
                 .unwrap()
             };
@@ -12696,7 +12772,7 @@ mod tests {
                 &endgame_new_request(&format!(
                     r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
                 )),
-                held_bytes,
+                held_bytes, no_page,
             )
             .unwrap();
             let answer = endgame_step(handle, r#"{"ms":60000}"#);
@@ -13329,6 +13405,43 @@ mod tests {
         do_endgame_free(handle).unwrap();
     }
 
+    // an endgame whose step reached its cap on a page whose memory grew past
+    // the cap (as memory.size, which never shrinks, does), freed: a new
+    // endgame under the same cap is made and solves, what the freed one left
+    // within the page the new one's to take
+    #[test]
+    fn a_freed_endgame_leaves_the_pages_memory_to_the_next() {
+        // the page's memory, grown past the cap of 4 MiB and kept so
+        fn grown() -> usize {
+            held_bytes() + (8 << 20)
+        }
+        // the bytes held, as the step's cap reads them: past even the page's
+        fn over() -> usize {
+            held_bytes() + (16 << 20)
+        }
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        tiny_lexicon("tiny-end-page");
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        let req = endgame_new_request(&format!(
+            r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-end-page","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"model":"determinized","exchanges":[0,0],"cuts":false,"max_memory_mb":4}}"#,
+            late_board(&racks)
+        ));
+        let handle = do_endgame_new(&req, none_held, grown).unwrap();
+        let step = do_endgame_step(
+            handle,
+            &endgame_step_request(r#"{"ms":null}"#),
+            frozen,
+            over,
+        );
+        assert_eq!(report(&step.unwrap())["out_of_memory"], true);
+        do_endgame_free(handle).unwrap();
+        let again = do_endgame_new(&req, page_memory, grown).unwrap();
+        let answer = endgame_step(again, r#"{"ms":null}"#);
+        assert_eq!(answer["exact"], true, "{answer}");
+        do_endgame_free(again).unwrap();
+    }
+
     // two tiles in the bag: the answer is wolges's own search of the position
     // (random_draws; info sets is taken the same way, but its search of even
     // this position is too long for a test), each set of tiles the bag may
@@ -13789,12 +13902,12 @@ mod tests {
                     late_board(&racks)
                 ))
             };
-            let free = do_endgame_new(&req(""), held_bytes).unwrap();
+            let free = do_endgame_new(&req(""), held_bytes, no_page).unwrap();
             let free_answer = endgame_step(free, r#"{"ms":60000}"#);
             do_endgame_free(free).unwrap();
             for (held, on_lexicon) in [((1 << 20) - 1, true), (0, false)] {
                 FAKE_HELD.with(|fake| fake.set(held));
-                let capped = do_endgame_new(&req(r#","max_memory_mb":1"#), fake_held);
+                let capped = do_endgame_new(&req(r#","max_memory_mb":1"#), fake_held, no_page);
                 // a pre-endgame's own splits (the position, not the prune)
                 // have no room either: out of memory
                 if on_lexicon && !model.is_empty() {
@@ -13959,7 +14072,7 @@ mod tests {
                 &endgame_new_request(&format!(
                     r#"{{"rack":[{D}],"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
                 )),
-                none_held,
+                none_held, no_page,
             )
             .unwrap()
         };
@@ -14046,7 +14159,7 @@ mod tests {
             &endgame_new_request(&format!(
                 r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
             )),
-            none_held,
+            none_held, no_page,
         )
         .unwrap()
     }
@@ -14289,7 +14402,7 @@ mod tests {
             &endgame_new_request(&format!(
                 r#"{{"rack":[],"board":{board},"lexicon":"tiny-end-refuse","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
             )),
-            held_bytes,
+            held_bytes, no_page,
         )
         .unwrap_err();
         assert_eq!(err, "endgame: the rack is empty");
