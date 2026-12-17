@@ -17,6 +17,8 @@ use wasm_bindgen::prelude::*;
 
 use wolges::*;
 
+#[cfg(test)]
+mod library_toys;
 mod shortlist;
 
 macro_rules! console_log {
