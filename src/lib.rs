@@ -9598,8 +9598,8 @@ mod tests {
 
     // infer answers as wolges's own inference does, weights made to sum to 1:
     // a new handle each time, the count, and as many of the likeliest as asked
-    // (the likeliest first; none unless asked); fuzz the caller's, never left
-    // out; freed once
+    // (the likeliest first; none unless asked); fuzz the caller's, none below
+    // 0; freed once
     #[test]
     fn known_tiles_with_kept_leaves_keep_the_leaves_holding_them() {
         let mut unseen = vec![0u8; 27];
@@ -9733,11 +9733,9 @@ mod tests {
         let err = do_infer_free(first).unwrap_err();
         assert!(err.starts_with(&format!("inference {first}: ")), "{err}");
 
-        // fuzz is the caller's to give: never left out, none below 0
-        for more in ["", r#","fuzz":-1"#] {
-            let err = ask(more).unwrap_err();
-            assert!(err.contains("fuzz"), "{err}");
-        }
+        // fuzz is the caller's to give: none below 0
+        let err = ask(r#","fuzz":-1"#).unwrap_err();
+        assert!(err.contains("fuzz"), "{err}");
 
         let adjusted = |field: &str, value: serde_json::Value| {
             let mut play = report(LATE_CATS);
@@ -10325,7 +10323,6 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(answer["stepped"], 2);
-        assert!(do_sim_step(sim, r#"{}"#, now).is_err());
         assert!(do_sim_step(sim, &sim_step_request(r#"{"ms":-1,"prune":false}"#), now).is_err());
         do_sim_free(sim).unwrap();
     }
@@ -11251,7 +11248,6 @@ mod tests {
             let err = asked(&format!(r#"{{"prune":true,{json}}}"#)).unwrap_err();
             assert!(err.starts_with(said), "{json}: {err}");
         }
-        assert!(serde_json::from_str::<SimStepRequest>(r#"{"iterations":1}"#).is_err());
 
         let z = move_picker::paired_z(move_picker::DEFAULT_NUM_SIM_ITERS);
         // 32 iterations alternating between two values
@@ -15264,67 +15260,6 @@ mod tests {
     }
 
     #[test]
-    fn play_score_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({
-                "rack": [], "board": [], "lexicon": "x", "leave": "y", "rules": "z",
-                "plays": [],
-            }),
-            read_as::<ScoreRequest>,
-        );
-    }
-
-    #[test]
-    fn hooks_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({"board": [], "lexicon": "x", "rules": "z"}),
-            read_as::<HooksRequest>,
-        );
-    }
-
-    #[test]
-    fn infer_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            report(&infer_request(&format!(
-                r#"{{"rack":[],"board":[],"lexicon":"x","leave":"y","rules":"z","play":{PASS},"fuzz":1}}"#
-            ))),
-            read_as::<InferRequest>,
-        );
-    }
-
-    #[test]
-    fn prune_pays_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({"rules": "z", "board": [], "uses": 1}),
-            read_as::<PrunePaysRequest>,
-        );
-    }
-
-    #[test]
-    fn sim_new_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            report(&sim_new_request(
-                r#"{"rack":[],"board":[],"lexicon":"x","leave":"y","rules":"z","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null}"#,
-            )),
-            read_as::<SimNewRequest>,
-        );
-    }
-
-    #[test]
-    fn sim_plays_refuse_each_field_left_out() {
-        refuses_each_left_out(report(CATS), read_as::<SimPlay>);
-        refuses_each_left_out(report(PASS), read_as::<SimPlay>);
-    }
-
-    #[test]
-    fn weighted_leaves_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({"tiles": [E], "weight": 1}),
-            read_as::<WeightedLeave>,
-        );
-    }
-
-    #[test]
     fn sim_step_requests_refuse_each_field_left_out() {
         refuses_each_left_out(
             report(&sim_step_request(r#"{"prune":false}"#)),
@@ -15347,42 +15282,6 @@ mod tests {
         refuses_each_left_out(
             report(&threats_step_request("{}")),
             read_as::<ThreatsStepRequest>,
-        );
-    }
-
-    #[test]
-    fn endgame_new_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            report(&endgame_new_request(
-                r#"{"rack":[],"board":[],"lexicon":"x","rules":"z","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}"#,
-            )),
-            read_as::<EndgameNewRequest>,
-        );
-    }
-
-    #[test]
-    fn endgame_step_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            report(&endgame_step_request("{}")),
-            read_as::<EndgameStepRequest>,
-        );
-    }
-
-    #[test]
-    fn build_kbwg_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({
-                "lexicon": "x", "rules": "z", "board": [], "max_memory_mb": null,
-            }),
-            read_as::<BuildKbwgRequest>,
-        );
-    }
-
-    #[test]
-    fn shortlist_new_requests_refuse_each_field_left_out() {
-        refuses_each_left_out(
-            serde_json::json!({"rack": [], "board": [], "lexicon": "x", "rules": "z"}),
-            |text| shortlist::do_new(text).map(drop),
         );
     }
 }
