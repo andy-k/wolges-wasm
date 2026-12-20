@@ -6771,14 +6771,15 @@ impl Endgame {
 
     // with tiles in the bag, a play's line to the game's end for one order of
     // the bag (EndgameSolver::peg_line), on the table earlier steps kept,
-    // under the memory cap and in at most ms on the clock (none: no limit)
+    // under the memory cap and in at most ms on the clock (none: no limit);
+    // none where ms ran out, the line asked again going on where it stopped
     fn line(
         &mut self,
         play: &movegen::Play,
         order: &[u8],
         (ms, clock): (Option<f64>, endgame::Clock),
         memory: fn() -> usize,
-    ) -> Result<endgame::PegLine, String> {
+    ) -> Result<Option<endgame::PegLine>, String> {
         let cap = self.cap(memory);
         let Some(progress) = self.peg_bag.as_mut() else {
             return Err("endgame_line: only with tiles in the bag".into());
@@ -6802,10 +6803,13 @@ impl Endgame {
         let found = solver.peg_line(progress, play, order, &limits);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
-        found.map_err(wolges_err)?.map_err(|stop| match stop {
-            endgame::Stop::Memory => OUT_OF_MEMORY.into(),
-            endgame::Stop::Time => "a limit stopped the search".into(),
-        })
+        let capped =
+            (self.max_memory).is_some_and(|bytes| memory() >= cap_bytes(bytes, (self.page)()));
+        match found.map_err(wolges_err)? {
+            Ok(line) => Ok(Some(line)),
+            Err(_) if ms.is_some() && !capped => Ok(None),
+            Err(_) => Err(OUT_OF_MEMORY.into()),
+        }
     }
 
     // with tiles in the bag, a play's results over the grouped bag orders of
@@ -8189,12 +8193,14 @@ impl serde::Serialize for EndgameLineJson<'_> {
 }
 
 // endgame_line's answer: the line, each player's score at the game's end, in
-// points, and the mover's outcome ("win", "draw", or "loss")
+// points, and the mover's outcome ("win", "draw", or "loss"), each none where
+// ms ran out; and whether it did
 #[derive(serde::Serialize)]
 struct EndgameLineAnswer<'a> {
-    line: EndgameLineJson<'a>,
-    scores: [f64; 2],
-    outcome: &'static str,
+    line: Option<EndgameLineJson<'a>>,
+    scores: Option<[f64; 2]>,
+    outcome: Option<&'static str>,
+    stopped: bool,
 }
 
 // a play's line to the game's end for one order of the bag, as
@@ -8223,16 +8229,18 @@ fn do_endgame_line(
         .get_mut(&handle)
         .ok_or_else(|| no_endgame(handle))?;
     let line = endgame.line(&play, &req.order, (ms, clock), memory)?;
-    let scores =
-        [0, 1].map(|player| f64::from(endgame.scores[player]) + points(line.gained[player]));
+    let scores = |line: &endgame::PegLine| {
+        [0, 1].map(|player| f64::from(endgame.scores[player]) + points(line.gained[player]))
+    };
     let answer = EndgameLineAnswer {
-        line: EndgameLineJson(&line.plays),
-        scores,
-        outcome: match line.outcome {
+        line: line.as_ref().map(|line| EndgameLineJson(&line.plays)),
+        scores: line.as_ref().map(scores),
+        outcome: line.as_ref().map(|line| match line.outcome {
             std::cmp::Ordering::Greater => "win",
             std::cmp::Ordering::Equal => "draw",
             std::cmp::Ordering::Less => "loss",
-        },
+        }),
+        stopped: line.is_none(),
     };
     serde_json::to_string(&answer).map_err(err_to_str)
 }
