@@ -2195,6 +2195,16 @@ struct Sim {
     random: Option<RandomArm>,
     stratified: bool,
     random_rows: Vec<(f64, f64)>, // the random arm's scratch: win, equity
+    midway: Option<SimMidway>,    // an iteration a search stopped
+}
+
+// where an iteration a rollout's search stopped (Simmer::search_until) stands,
+// each candidate with a row of it rolled out: at the rollouts, or the random
+// arm's; one stopped valuing a candidate's every deal is the simmer's to go on
+// with (Simmer::value_every_deal)
+enum SimMidway {
+    Rollouts,
+    Random,
 }
 
 // the lexicon the opponent knows (sim_new's opponent_unknown), and the move
@@ -2247,12 +2257,16 @@ fn iteration_seed(seed: u64, iteration: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+// what rollout gives of one
+type Rolled = (f64, i32, f64, i32, i32);
+
 // one rollout of a play, as wolges's move_picker rolls one out, by the move
 // generator's lean arm, the one arm the wasm carries: its objective (the
 // change in spread in points, plus the chance to win weighted as the simmer
 // weighs it), the change in spread, and the chance to win, then that change in
 // spread in its two parts (in points alone, and the leaves left); its plies
-// are the simmer's to read until the next
+// are the simmer's to read until the next. None where a search of it paused
+// (Simmer::search_until)
 fn rollout(
     simmer: &mut simmer::Simmer<simmer::DefaultRng, u32, false, false, true>,
     game_config: &game_config::GameConfig,
@@ -2260,7 +2274,7 @@ fn rollout(
     klv: &Klv,
     play: &movegen::Play,
     challenged_off: bool,
-) -> Result<(f64, i32, f64, i32, i32), String> {
+) -> Result<Option<Rolled>, String> {
     let game_ended = match theirs {
         Some(theirs) => simmer.simulate_lean_knowing(
             game_config,
@@ -2274,6 +2288,9 @@ fn rollout(
         None => simmer.simulate_lean(game_config, graphs, klv, play),
     }
     .map_err(wolges_err)?;
+    if simmer.paused() {
+        return Ok(None);
+    }
     let final_spread = simmer.final_equity_spread().map_err(wolges_err)?;
     let win = (simmer.compute_win_prob(game_ended, final_spread, None)).map_err(wolges_err)?;
     let spread = final_spread
@@ -2283,13 +2300,13 @@ fn rollout(
     let points = points
         .checked_sub(simmer.initial_score_spread)
         .ok_or("score overflow")?;
-    Ok((
+    Ok(Some((
         simmer::sim_objective(spread, win, simmer.win_prob_weightage()),
         spread,
         win,
         points,
         leaves,
-    ))
+    )))
 }
 
 // a play as a sim holds it: checked and scored, its static equity, and whether
@@ -2368,14 +2385,26 @@ impl Sim {
         })
     }
 
+    // an iteration left midway let go, as its rollouts' searches
+    fn drop_midway(&mut self) {
+        self.midway = None;
+        self.simmer.drop_paused();
+        if let Some(arm) = &mut self.random {
+            arm.simmer.drop_paused();
+        }
+    }
+
     // up to max iterations, until out_of_time says so before one, while a
     // candidate runs; each rolls out every running candidate on the same
-    // draws, and with pruning, those behind the leader are pruned as it says
+    // draws, and with pruning, those behind the leader are pruned as it says.
+    // A rollout's searches stop at until (on its clock), the iteration then
+    // left midway, for the next step to go on with
     fn step(
         &mut self,
         max: u64,
         pruning: Option<Pruning>,
         mut out_of_time: impl FnMut() -> bool,
+        until: Option<(endgame::Clock, std::time::Duration)>,
     ) -> Result<u64, String> {
         let rack_size = self.game_config.rack_size();
         let turn = usize::from(self.game_state.turn);
@@ -2384,6 +2413,10 @@ impl Sim {
         let memory = self.memory.clone();
         // the rollouts grow within the step's cap
         self.simmer.begin_within(memory.clone(), None);
+        self.simmer.search_until(until);
+        if let Some(arm) = &mut self.random {
+            arm.simmer.search_until(until);
+        }
         while stepped < max
             && !self.out_of_memory
             && self.candidates.iter().any(|c| c.state == SimState::Running)
@@ -2429,9 +2462,11 @@ impl Sim {
                         let play = &candidate.play;
                         let (game_config, klv) = (&self.game_config, &self.klv.klv);
                         let theirs = &mut self.theirs;
+                        // a paused rollout's values are none: its deal is
+                        // valued again when the valuation goes on
                         simmer
                             .value_every_deal(game_config, pristine, play, |simmer| {
-                                let (objective, spread, win, _, _) = rollout(
+                                let rolled = rollout(
                                     simmer,
                                     game_config,
                                     (graphs, theirs.as_mut()),
@@ -2439,27 +2474,39 @@ impl Sim {
                                     play,
                                     false,
                                 )?;
-                                Ok((objective, spread, win))
+                                Ok(rolled
+                                    .map_or((0.0, 0, 0.0), |(objective, spread, win, _, _)| {
+                                        (objective, spread, win)
+                                    }))
                             })
                             .map_err(wolges_err)?;
+                        // the same candidate's valuation goes on next step
+                        if simmer.paused() {
+                            return Ok(stepped);
+                        }
                     }
                 }
             }
-            self.simmer.restore_prepared(&self.pristine);
             let sim_iter = (self.part + 1).wrapping_add(self.parts.wrapping_mul(iteration - 1));
-            self.simmer.reseed(iteration_seed(self.seed, sim_iter));
             let stratum = (self.stratified).then(|| move_picker::stratum_at(self.seed, sim_iter));
-            self.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
-            self.rows.clear();
-            self.played.clear();
+            let midway = self.midway.take();
+            if midway.is_none() {
+                self.simmer.restore_prepared(&self.pristine);
+                self.simmer.reseed(iteration_seed(self.seed, sim_iter));
+                self.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
+                self.rows.clear();
+                self.played.clear();
+            }
             // each rollout's row and plies kept within the cap; an iteration
             // whose rollouts were refused room is out of memory, uncounted
             let mut refused = false;
             let graphs = &movegen::Vocab::bare(&self.kwg.kwg);
-            for candidate in &self.candidates {
-                if candidate.state != SimState::Running {
-                    continue;
-                }
+            // the candidates with a row (an iteration midway) rolled out
+            let rolled = self.rows.len();
+            for candidate in (self.candidates.iter())
+                .filter(|c| c.state == SimState::Running)
+                .skip(rolled)
+            {
                 if !candidate.challenged_off
                     && let Some(Some(row)) = self.simmer.exact_row(&candidate.play)
                 {
@@ -2479,14 +2526,18 @@ impl Sim {
                     ));
                     continue;
                 }
-                let (objective, spread, win, points, leaves) = rollout(
+                let Some((objective, spread, win, points, leaves)) = rollout(
                     &mut self.simmer,
                     &self.game_config,
                     (graphs, self.theirs.as_mut()),
                     &self.klv.klv,
                     &candidate.play,
                     candidate.challenged_off,
-                )?;
+                )?
+                else {
+                    self.midway = Some(SimMidway::Rollouts);
+                    return Ok(stepped);
+                };
                 let played = self.simmer.plies_played();
                 let num_plies = self.plies.map_or(played.len(), |p| played.len().min(p));
                 if self.simmer.out_of_memory()
@@ -2506,16 +2557,21 @@ impl Sim {
                     num_plies,
                 ));
             }
-            self.random_rows.clear();
+            if !matches!(midway, Some(SimMidway::Random)) {
+                self.random_rows.clear();
+            }
             if !refused && let Some(arm) = &mut self.random {
-                arm.simmer.begin_within(memory.clone(), None);
-                arm.simmer.restore_prepared(&arm.pristine);
-                arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
-                arm.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
-                for candidate in &mut self.candidates {
-                    if candidate.state != SimState::Running {
-                        continue;
-                    }
+                if !matches!(midway, Some(SimMidway::Random)) {
+                    arm.simmer.begin_within(memory.clone(), None);
+                    arm.simmer.restore_prepared(&arm.pristine);
+                    arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
+                    arm.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
+                }
+                let rolled = self.random_rows.len();
+                for candidate in (self.candidates.iter_mut())
+                    .filter(|c| c.state == SimState::Running)
+                    .skip(rolled)
+                {
                     if !room(&mut candidate.random_wins, candidate.first_iter)
                         || !room(&mut candidate.random_equities, candidate.first_iter)
                         || endgame::room_in(memory.as_ref(), &mut self.random_rows, 1).is_err()
@@ -2529,14 +2585,18 @@ impl Sim {
                         self.random_rows.push((row.win_rate, row.equity));
                         continue;
                     }
-                    let (_, spread, win, _, _) = rollout(
+                    let Some((_, spread, win, _, _)) = rollout(
                         &mut arm.simmer,
                         &self.game_config,
                         (graphs, self.theirs.as_mut()),
                         &self.klv.klv,
                         &candidate.play,
                         candidate.challenged_off,
-                    )?;
+                    )?
+                    else {
+                        self.midway = Some(SimMidway::Random);
+                        return Ok(stepped);
+                    };
                     if arm.simmer.out_of_memory() {
                         refused = true;
                         break;
@@ -3274,6 +3334,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         theirs,
         random,
         random_rows: Vec::new(),
+        midway: None,
         stratified: req.stratified,
     };
 
@@ -5607,16 +5668,27 @@ fn step_clock() -> f64 {
 // a step of a sim, as SimReport
 #[wasm_bindgen]
 pub fn sim_step(sim: u32, req_str: String) -> Result<String, JsValue> {
-    Ok(do_sim_step(sim, &req_str, step_clock)?)
+    Ok(do_sim_step(sim, &req_str, step_clock, page_clock)?)
 }
 
-fn do_sim_step(handle: u32, req_str: &str, now: impl Fn() -> f64) -> Result<String, String> {
+// a step read on now, its rollouts' searches stopped on clock, the same time
+fn do_sim_step(
+    handle: u32,
+    req_str: &str,
+    now: impl Fn() -> f64,
+    clock: endgame::Clock,
+) -> Result<String, String> {
     let req = serde_json::from_str::<SimStepRequest>(req_str).map_err(err_to_str)?;
     let deadline = match req.ms {
         Some(ms) if ms >= 0.0 && ms.is_finite() => Some(now() + ms),
         Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
         None => None,
     };
+    // past what a clock holds, no time stops a search
+    let until = (req.ms)
+        .and_then(|ms| std::time::Duration::try_from_secs_f64(ms / 1000.0).ok())
+        .and_then(|ms| clock().checked_add(ms))
+        .map(|until| (clock, until));
     let iterations = match (req.iterations, deadline) {
         (Some(iterations), _) => iterations,
         (None, Some(_)) => u64::MAX,
@@ -5649,9 +5721,12 @@ fn do_sim_step(handle: u32, req_str: &str, now: impl Fn() -> f64) -> Result<Stri
         ),
         (None, None) => None,
     };
-    let stepped = sim.step(iterations, pruning, || {
-        deadline.is_some_and(|deadline| now() >= deadline)
-    })?;
+    let stepped = sim.step(
+        iterations,
+        pruning,
+        || deadline.is_some_and(|deadline| now() >= deadline),
+        until,
+    )?;
     try_json_kept(
         &sim.game_config,
         &sim.report(stepped, (against, req.prune_z), req.compact),
@@ -5783,6 +5858,7 @@ impl Sim {
         challenged_off: bool,
         static_equity: f64,
     ) {
+        self.drop_midway();
         match (change, at) {
             (CandidateChange::Of(SimChange::Add) | CandidateChange::Pin, None) => {
                 self.candidates.push(SimCandidate {
@@ -6174,6 +6250,7 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
     }
     if req.plies.is_some() || held.is_some() {
         // prepared again from its start, as it was but for the change
+        sim.drop_midway();
         let mut packed = sim.simmer.kept_leaves().to_vec();
         match held {
             Some(OpponentLeaves::Listed(known)) => {
@@ -8882,6 +8959,11 @@ fn prune_into(
 mod tests {
     use super::*;
 
+    // a clock that stands still, so that no step's search stops
+    fn no_time() -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     #[test]
     fn the_answer_pool_retains_the_previous_size_until_it_stays_small() {
         let rules = CachedRules::new(game_config::make_english_game_config()).unwrap();
@@ -9322,6 +9404,7 @@ mod tests {
                 sim,
                 &sim_step_request(r#"{"iterations":0,"prune":false,"compact":true}"#),
                 || 0.0,
+                no_time,
             )
             .unwrap(),
         );
@@ -9357,6 +9440,7 @@ mod tests {
                 sim,
                 &sim_step_request(r#"{"iterations":0,"prune":false,"compact":true}"#),
                 || 0.0,
+                no_time,
             )
             .unwrap(),
         );
@@ -9434,10 +9518,10 @@ mod tests {
         );
 
         let plain = sim_step_request(r#"{"iterations":2,"prune":false}"#);
-        let actual = report(&do_sim_step(sim, &plain, || 0.0).unwrap());
+        let actual = report(&do_sim_step(sim, &plain, || 0.0, no_time).unwrap());
         assert_eq!(
             actual,
-            report(&do_sim_step(legacy, &plain, || 0.0).unwrap())
+            report(&do_sim_step(legacy, &plain, || 0.0, no_time).unwrap())
         );
         let mut compact = report(
             &do_sim_step(
@@ -9446,6 +9530,7 @@ mod tests {
                     r#"{"iterations":0,"prune":false,"compact":true,"against_id":1}"#,
                 ),
                 || 0.0,
+                no_time,
             )
             .unwrap(),
         );
@@ -9496,7 +9581,7 @@ mod tests {
     }
 
     fn step(sim: u32, req: &str) -> serde_json::Value {
-        report(&do_sim_step(sim, &sim_step_request(req), || 0.0).unwrap())
+        report(&do_sim_step(sim, &sim_step_request(req), || 0.0, no_time).unwrap())
     }
 
     // a step's fields to prune as wolges's own sims prune (every PRUNE_CADENCE
@@ -10551,7 +10636,13 @@ mod tests {
             t
         };
         let answer = report(
-            &do_sim_step(sim, &sim_step_request(r#"{"ms":3.5,"prune":false}"#), now).unwrap(),
+            &do_sim_step(
+                sim,
+                &sim_step_request(r#"{"ms":3.5,"prune":false}"#),
+                now,
+                no_time,
+            )
+            .unwrap(),
         );
         assert_eq!(answer["stepped"], 3);
         // iterations bound it too, whichever ends first
@@ -10560,11 +10651,20 @@ mod tests {
                 sim,
                 &sim_step_request(r#"{"ms":1000,"iterations":2,"prune":false}"#),
                 now,
+                no_time,
             )
             .unwrap(),
         );
         assert_eq!(answer["stepped"], 2);
-        assert!(do_sim_step(sim, &sim_step_request(r#"{"ms":-1,"prune":false}"#), now).is_err());
+        assert!(
+            do_sim_step(
+                sim,
+                &sim_step_request(r#"{"ms":-1,"prune":false}"#),
+                now,
+                no_time
+            )
+            .is_err()
+        );
         do_sim_free(sim).unwrap();
     }
 
@@ -11575,6 +11675,7 @@ mod tests {
             sim,
             &sim_step_request(&format!(r#"{{"iterations":1,{}}}"#, pruning(1.1))),
             || 0.0,
+            no_time,
         )
         .unwrap_err();
         assert!(err.starts_with("prune_decided: "), "{err}");
@@ -11635,6 +11736,7 @@ mod tests {
                 r#"{{"iterations":3,"prune":false,"against":{SCAT}}}"#
             )),
             || 0.0,
+            no_time,
         )
         .unwrap_err();
         assert_eq!(err, "against: not in the sim");
@@ -11671,6 +11773,7 @@ mod tests {
                 sim,
                 &sim_step_request(r#"{"iterations":1,"prune":false}"#),
                 || 0.0,
+                no_time,
             )
             .unwrap_err(),
             do_sim_add(sim, &format!("[{PASS}]")).unwrap_err(),
@@ -15370,6 +15473,7 @@ mod tests {
                 sim,
                 &sim_step_request(&format!(r#"{{"iterations":{iterations},"prune":false}}"#)),
                 || 0.0,
+                no_time,
             );
             serde_json::from_str::<serde_json::Value>(&answer.unwrap()).unwrap()
         };
@@ -15390,7 +15494,7 @@ mod tests {
         let one = sim_step_request(r#"{"iterations":1,"prune":false}"#);
         // read once the count is back
         let refused = refusing_from((capacity + 1) * std::mem::size_of::<f64>(), || {
-            do_sim_step(sim, &one, || 0.0)
+            do_sim_step(sim, &one, || 0.0, no_time)
         });
         let refused = serde_json::from_str::<serde_json::Value>(&refused.unwrap()).unwrap();
         assert_eq!(refused["out_of_memory"], true);
