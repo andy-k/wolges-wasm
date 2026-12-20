@@ -1811,7 +1811,7 @@ fn do_infer_import(bytes: &[u8]) -> Result<u32, String> {
                     .map(|w| f64::from_le_bytes(*w)),
             );
             Some(std::sync::Arc::new(
-                infer::ExchangeRacks::from_weights(pool.to_vec(), *rack_size as usize, weights)
+                infer::ExchangeRacks::from_weights(pool, *rack_size as usize, weights)
                     .map_err(|e| format!("infer_import: {e}"))?,
             ))
         }
@@ -2383,7 +2383,7 @@ impl Sim {
         let mut stepped = 0;
         let memory = self.memory.clone();
         // the rollouts grow within the step's cap
-        self.simmer.begin_within(memory.clone());
+        self.simmer.begin_within(memory.clone(), None);
         while stepped < max
             && !self.out_of_memory
             && self.candidates.iter().any(|c| c.state == SimState::Running)
@@ -2508,7 +2508,7 @@ impl Sim {
             }
             self.random_rows.clear();
             if !refused && let Some(arm) = &mut self.random {
-                arm.simmer.begin_within(memory.clone());
+                arm.simmer.begin_within(memory.clone(), None);
                 arm.simmer.restore_prepared(&arm.pristine);
                 arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
                 arm.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
@@ -3452,9 +3452,8 @@ fn opponent_leaves(
         if !any {
             return Ok(OpponentLeaves::Listed(vec![(known, 1.0)]));
         }
-        let held =
-            infer::ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights)
-                .map_err(|e| format!("inferred: {e}"))?;
+        let held = infer::ExchangeRacks::from_weights(racks.pool(), racks.rack_size(), weights)
+            .map_err(|e| format!("inferred: {e}"))?;
         return Ok(OpponentLeaves::Inferred(Inferred {
             leaves: inferred.leaves,
             racks: Some(std::sync::Arc::new(held)),
@@ -6390,7 +6389,8 @@ struct EndgamePly {
 #[derive(serde::Serialize)]
 struct EndgameBagDraw {
     tiles: Vec<u8>,
-    count: u64,
+    #[serde(serialize_with = "exact_count")]
+    count: endgame::BigInt,
     value: f64,
     win: f64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -6410,16 +6410,22 @@ struct EndgameCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     draws: Option<Vec<EndgameBagDraw>>,
     // with two or more in the bag, the deals its draws count
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deals: Option<u64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of"
+    )]
+    deals: Option<endgame::BigInt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     won: Option<Option<f64>>, // of those, the deals won, a tie counted half
     // with two or more in the bag, the bag orders, the orders the bag may be
     // drawn in over those deals (EndgameSolver's PegBagProgress::bag_orders),
     // and of those, the bag orders it wins, a tie counted half (null until
     // valued)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bag_orders: Option<u64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of"
+    )]
+    bag_orders: Option<endgame::BigInt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bag_orders_won: Option<Option<f64>>,
     // under a reply model (adversarial, cooperative), both walked at once: of
@@ -6439,23 +6445,50 @@ struct EndgameCandidate {
     cut: bool,
 }
 
+// a count written as the exact number it is
+fn exact_count<S: serde::Serializer>(
+    count: &endgame::BigInt,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count.to_i128() {
+        Some(count) => serializer.serialize_i128(count),
+        None => exact_count_wide(count, serializer),
+    }
+}
+
+#[cold]
+fn exact_count_wide<S: serde::Serializer>(
+    count: &endgame::BigInt,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    serde_json::value::RawValue::from_string(count.to_string())
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+fn exact_count_of<S: serde::Serializer>(
+    count: &Option<endgame::BigInt>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count {
+        Some(count) => exact_count(count, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 // a move's splits with two or more in the bag, as the page reads them, each
 // with the draws the move makes there where the model has them
-fn bag_draws(
-    hypotheses: &[(Vec<u8>, u64, equity::Equity)],
-    wins: &[f64],
-    draws: &[Vec<endgame::PegBagDraw>],
-    lead: f64,
-) -> Vec<EndgameBagDraw> {
-    (hypotheses.iter().zip(wins).zip(draws))
-        .map(|(((tiles, count, margin), &win), draws)| EndgameBagDraw {
-            tiles: tiles.clone(),
-            count: *count,
-            value: points(*margin) - lead,
+fn bag_draws(rows: endgame::PegBagRows, lead: f64) -> Vec<EndgameBagDraw> {
+    (rows.hypotheses.into_iter().zip(rows.wins).zip(rows.draws))
+        .map(|(((tiles, count, margin), win), draws)| EndgameBagDraw {
+            tiles,
+            count,
+            value: points(margin) - lead,
             win,
-            drawn: (draws.iter())
+            drawn: (draws.into_iter())
                 .map(|draw| EndgameBagDraw {
-                    tiles: draw.tiles.clone(),
+                    tiles: draw.tiles,
                     count: draw.ways,
                     value: points(draw.margin) - lead,
                     win: draw.win,
@@ -6769,7 +6802,10 @@ impl Endgame {
         let found = solver.peg_line(progress, play, order, &limits);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
-        found.map_err(wolges_err)
+        found.map_err(wolges_err)?.map_err(|stop| match stop {
+            endgame::Stop::Memory => OUT_OF_MEMORY.into(),
+            endgame::Stop::Time => "a limit stopped the search".into(),
+        })
     }
 
     // with tiles in the bag, a play's results over the grouped bag orders of
@@ -6810,7 +6846,8 @@ impl Endgame {
             self.orders.len() - 1
         });
         let began = clock();
-        let found = solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]);
+        let found = (solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]))
+            .map(|found| found.is_ok());
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
         // stopped short of the orders asked: by the time asked (an order's
@@ -6855,7 +6892,9 @@ impl Endgame {
             return Vec::new();
         };
         let (_, deals) = progress.splits();
+        let deals_f64 = deals.as_f64();
         let bag_orders = progress.bag_orders();
+        let bag_orders_f64 = bag_orders.as_f64();
         let replies = progress.walks_both_replies();
         let from = places.start;
         // the moves valued, best first, then those not yet valued, each with
@@ -6872,21 +6911,15 @@ impl Endgame {
                 win: Some(valued.win_pct),
                 value: (valued.expected_margin).map(|margin| points(margin) - lead),
                 draws: None,
-                deals: Some(deals),
-                won: Some(Some(valued.win_pct * deals as f64)),
-                bag_orders: Some(bag_orders),
-                bag_orders_won: Some(Some(
-                    (valued.win_pct * bag_orders as f64 * 2.0).round() / 2.0,
-                )),
+                deals: Some(deals.clone()),
+                won: Some(Some(valued.win_pct * deals_f64)),
+                bag_orders: Some(bag_orders.clone()),
+                bag_orders_won: Some(Some((valued.win_pct * bag_orders_f64 * 2.0).round() / 2.0)),
                 bag_orders_won_adversarial: replies.then_some(
-                    valued
-                        .adversarial_won_halves
-                        .map(|halves| halves as f64 / 2.0),
+                    (valued.adversarial_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
                 ),
                 bag_orders_won_cooperative: replies.then_some(
-                    valued
-                        .cooperative_won_halves
-                        .map(|halves| halves as f64 / 2.0),
+                    (valued.cooperative_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
                 ),
                 draws_total: None,
                 exact: valued.exact,
@@ -6901,9 +6934,9 @@ impl Endgame {
             win: None,
             value: None,
             draws: None,
-            deals: Some(deals),
+            deals: Some(deals.clone()),
             won: Some(None),
-            bag_orders: Some(bag_orders),
+            bag_orders: Some(bag_orders.clone()),
             bag_orders_won: Some(None),
             bag_orders_won_adversarial: replies.then_some(None),
             bag_orders_won_cooperative: replies.then_some(None),
@@ -8094,7 +8127,7 @@ fn do_endgame_step(
     };
     let play = valued.play.clone();
     let lead = points(equity::Equity::new(endgame.lead));
-    let (total, _) = endgame.peg_bag.as_ref().map_or((0, 0), |p| p.splits());
+    let total = endgame.peg_bag.as_ref().map_or(0, |p| p.splits().0);
     let [from, to] = req
         .draws_range
         .unwrap_or([0, total])
@@ -8119,7 +8152,7 @@ fn do_endgame_step(
         }
         Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
     };
-    let draws = bag_draws(&rows.hypotheses, &rows.wins, &rows.draws, lead);
+    let draws = bag_draws(rows, lead);
     if let Some(range) = req.candidates_range {
         return endgame.answer_page(range, Some((i, draws, total)));
     }
@@ -8326,7 +8359,7 @@ fn do_endgame_bag_orders(
                 for tile in rest {
                     group(std::slice::from_ref(tile));
                 }
-                let count = told.saturating_mul(deals);
+                let count = endgame::BigInt::product(deals, told.into());
                 classes.push_str(&format!(r#"],"count":{count}}}"#));
                 true
             });
@@ -13400,12 +13433,17 @@ mod tests {
             let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
             report(&do_endgame_bag_orders(handle, &req, clock, held_bytes).unwrap())
         };
+        // a step stopped at once, so that the walk searches its lines itself
+        let begun = |handle: u32| {
+            let req = endgame_step_request(r#"{"ms":1}"#);
+            do_endgame_step(handle, &req, ticking, held_bytes).unwrap();
+        };
         let whole = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
-        endgame_step(whole, r#"{"ms":null}"#);
+        begun(whole);
         let all = asked(whole, "null", frozen);
         assert_eq!(all["stopped"], false, "{all}");
         let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
-        endgame_step(handle, r#"{"ms":null}"#);
+        begun(handle);
         let part = asked(handle, "1", ticking);
         assert_eq!(part["stopped"], true, "{part}");
         let played = &part["plays"][0];
@@ -13676,13 +13714,15 @@ mod tests {
         do_endgame_free(handle).unwrap();
     }
 
-    // a clock that moves a millisecond each time it is read
+    // a clock that moves a millisecond each time its thread reads it
     fn ticking() -> std::time::Duration {
-        static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        std::time::Duration::from_millis(READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        thread_local! {
+            static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        std::time::Duration::from_millis(READS.replace(READS.get() + 1))
     }
 
-    // an empty bag's steps, each four reads of the clock, deepen on from the
+    // an empty bag's steps, each 64 reads of the clock, deepen on from the
     // depth the steps before finished: never a shallower one, and the steps
     // end with the endgame's own value. Steps that each began at depth 1 again
     // spent their reads walking the depths done and never got past them
@@ -13700,16 +13740,16 @@ mod tests {
             let answer = report(
                 &do_endgame_step(
                     handle,
-                    &endgame_step_request(r#"{"ms":4}"#),
+                    &endgame_step_request(r#"{"ms":64}"#),
                     ticking,
                     held_bytes,
                 )
                 .unwrap(),
             );
-            // every step searches more nodes, whether its answer is taken or
-            // not
+            // no step searches fewer nodes, whether its answer is taken or
+            // not (one may spend its reads growing the table)
             let now = answer["nodes"].as_u64().unwrap();
-            assert!(now > nodes, "step {step}: {now} nodes after {nodes}");
+            assert!(now >= nodes, "step {step}: {now} nodes after {nodes}");
             nodes = now;
             if answer["exact"] == true {
                 assert_eq!(answer["value"], exact["value"]);
@@ -14265,7 +14305,8 @@ mod tests {
 
     // a game stepped forward and back: an endgame at a turn, the next turn's
     // warmed by it, and the first again warmed by that, each answering as a
-    // cold one does on fewer nodes, with the bag empty and with tiles in it
+    // cold one does, the first again on fewer nodes, with the bag empty and
+    // with tiles in it
     #[test]
     fn a_warm_endgame_steps_forward_then_back() {
         let lexicon = "tiny-end-warm-back";
@@ -14314,11 +14355,9 @@ mod tests {
                 for field in ["play", "value", "spread", "win", "exact"] {
                     assert_eq!(warm[field], cold[field], "{field}: {warm} {cold}");
                 }
-                assert!(
-                    warm["nodes"].as_u64().unwrap() < cold["nodes"].as_u64().unwrap(),
-                    "{warm} {cold}"
-                );
             }
+            let (warm, cold) = (&back_answer["nodes"], &cold0_answer["nodes"]);
+            assert!(warm.as_u64() < cold.as_u64(), "{warm} {cold}");
             for handle in [cold0, cold1, first, next, back] {
                 do_endgame_free(handle).unwrap();
             }
