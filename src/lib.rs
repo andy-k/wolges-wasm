@@ -3929,14 +3929,17 @@ fn deal(
 // what the opponent holds; the leave (or the exchange's rack, by its place)
 // dealt next, and where its deal stopped (path, resuming); then, made, the
 // racks heap sorted, from the place sorting says (the heap built from its
-// end, or the racks taken from it, the place being its end); and how much is
-// made between looks at the clock
+// end, or the racks taken from it, the place being its end); then, sorted,
+// the chances summed from the last rack back (the racks yet to sum, the sum,
+// its compensation, as Neumaier sums); and how much is made between looks at
+// the clock
 struct ThreatMaking {
     opponent: OpponentLeaves,
     next: usize,
     path: Vec<u8>,
     resuming: bool,
     sorting: Option<(bool, usize)>,
+    summing: Option<(usize, f64, f64)>,
     size: u64,
 }
 
@@ -4421,7 +4424,7 @@ struct Threats {
     list_ms: f64,
     drawn: (ThreatSums, f64, usize), // the last weighing's draws, each's weight, their number
     spare_sums: ThreatSums,          // room for the next weighing's draws
-    upto: Vec<f64>,                  // the racks left, their chances summed
+    onward: Vec<f64>,                // from each rack on, the chances summed
     kwg: std::sync::Arc<CachedKwg>,
     game_config: std::sync::Arc<CachedRules>,
     pool: Vec<u8>,
@@ -4463,7 +4466,7 @@ impl Drop for Threats {
             exact_sums: std::mem::take(&mut self.exact_sums),
             drawn_sums: std::mem::take(&mut self.drawn.0),
             spare_sums: std::mem::take(&mut self.spare_sums),
-            upto: std::mem::take(&mut self.upto),
+            onward: std::mem::take(&mut self.onward),
             weigher: std::mem::take(&mut self.weigher),
         };
         room.shrink();
@@ -4504,7 +4507,7 @@ struct ThreatsRoom {
     exact_sums: ThreatSums,
     drawn_sums: ThreatSums,
     spare_sums: ThreatSums,
-    upto: Vec<f64>,
+    onward: Vec<f64>,
     weigher: ThreatWeigher,
 }
 
@@ -4572,8 +4575,8 @@ impl ThreatsRoom {
         ] {
             sums.shrink();
         }
-        self.upto.clear();
-        self.upto.shrink_to_fit();
+        self.onward.clear();
+        self.onward.shrink_to_fit();
         self.weigher.shrink();
     }
 }
@@ -4841,6 +4844,7 @@ fn threats_in_room(
             path,
             resuming: false,
             sorting: None,
+            summing: None,
             size: 1,
         }),
         counted: 0,
@@ -4849,7 +4853,7 @@ fn threats_in_room(
         list_ms: 0.0,
         drawn: (drawn_sums, 0.0, 0),
         spare_sums: room.spare_sums,
-        upto: room.upto,
+        onward: room.onward,
         kwg,
         game_config,
         pool: room.pool,
@@ -5206,6 +5210,7 @@ impl Threats {
         let unseen = &self.available_tally;
         let rack_tiles = &mut self.rack_tiles;
         let racks = &mut self.racks;
+        let onward = &mut self.onward;
         let ThreatDeal {
             left,
             rest,
@@ -5333,6 +5338,21 @@ impl Threats {
                 racks.extend((0..).zip(chances.iter().copied()));
                 making.sorting = Some((true, racks.len() / 2));
                 making.size = 1;
+            } else if let Some((mut left, mut sum, mut compensation)) = making.summing {
+                let mut adds = budget;
+                while left > 0 && adds > 0 {
+                    left -= 1;
+                    let chance = racks[left].1;
+                    let next = sum + chance;
+                    compensation += (sum.max(chance) - next) + sum.min(chance);
+                    sum = next;
+                    onward[left] = sum + compensation;
+                    adds -= 1;
+                }
+                if left == 0 {
+                    return Ok(true);
+                }
+                making.summing = Some((left, sum, compensation));
             } else if let Some((building, mut place)) = making.sorting {
                 let len = racks.len();
                 let mut sifts = budget;
@@ -5357,9 +5377,17 @@ impl Threats {
                         sifts -= 1;
                     }
                     if place <= 1 {
-                        return Ok(true);
+                        // sorted: the sums made from the last rack back
+                        onward.clear();
+                        if onward.try_reserve_exact(len).is_err() {
+                            self.making = Some(making);
+                            return Err(OUT_OF_MEMORY.into());
+                        }
+                        onward.resize(len, 0.0);
+                        making.summing = Some((len, 0.0, 0.0));
+                    } else {
+                        making.sorting = Some((false, place));
                     }
-                    making.sorting = Some((false, place));
                 }
             }
             let (Some(deadline), Some(before)) = (deadline, before) else {
@@ -5452,29 +5480,25 @@ impl Threats {
             drawn_sums.empty();
             let mut samples = 0usize;
             let mut rest_chance = 0.0;
-            let mut upto = std::mem::take(&mut self.upto);
-            upto.clear();
             if weigh && !exact {
-                let filled = drawn_sums
+                if drawn_sums
                     .refill(self.keys.len(), self.square_best.len())
                     .is_some()
-                    && upto
-                        .try_reserve_exact(self.racks.len() - self.counted)
-                        .is_ok();
-                if filled {
-                    upto.extend((self.racks[self.counted..].iter()).map(|(_, chance)| {
-                        rest_chance += chance;
-                        rest_chance
-                    }));
+                {
+                    rest_chance = self.onward[self.counted];
                 } else {
                     drawn_sums.empty();
                     refused = true;
                 }
+                let onward = &self.onward[self.counted..];
                 while rest_chance > 0.0
                     && !(samples > 0 && deadline.is_some_and(|deadline| now() >= deadline))
                 {
-                    let at = self.rng.random::<f64>() * rest_chance;
-                    let i = (upto.partition_point(|&upto| upto <= at)).min(upto.len() - 1);
+                    // the rack the draw falls in, counted from the first,
+                    // found as the last whose sum from it on reaches what
+                    // is left past the draw
+                    let past = rest_chance - self.rng.random::<f64>() * rest_chance;
+                    let i = (onward.partition_point(|&sum| sum >= past)).max(1) - 1;
                     let rack = self.rack_tiles.get(self.racks[self.counted + i].0 as usize);
                     self.weigher.weigh(&tables, rack, 1.0, &mut drawn_sums);
                     samples += 1;
@@ -5490,7 +5514,6 @@ impl Threats {
                 (self.drawn.1, self.drawn.2) = (each, samples);
             }
             self.spare_sums = drawn_sums;
-            self.upto = upto;
         }
         let exact = self.all_listed && self.counted == self.racks.len();
         let passes = self.walk_passes() as f64;
