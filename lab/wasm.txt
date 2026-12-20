@@ -836,12 +836,13 @@ both, and answers how its candidates stand. The request:
   iterations: whole number or null, required. The most iterations to run; 0
     runs none and answers the sim as it is; null for no count.
   ms: number, 0 or more, or null, required. The most milliseconds to run, the
-    clock read before each iteration and in a rollout's searches
-    (endgame_search, emptying_search): a search the time stops leaves its
-    iteration part run, for the next step to go on with, uncounted till then;
-    a change to the candidates or a sim_set that prepares the sim again starts
-    it over. Null for no time. With both it stops at whichever ends first; with
-    neither it runs none and answers the sim as it is.
+    clock read before each iteration (or the rest of one), before each of its
+    rollouts after the first, and in a rollout's searches (endgame_search,
+    emptying_search): a step the time stops between rollouts or in a search
+    leaves its iteration part run, for the next step to go on with, uncounted
+    till then; a change to the candidates or a sim_set that prepares the sim
+    again starts it over. Null for no time. With both it stops at whichever
+    ends first; with neither it runs none and answers the sim as it is.
   prune: true or false, required. Whether the step prunes.
   prune_every: whole number, 1 or more, or null, required; not null to prune.
     The step prunes every prune_every of the sim's iterations.

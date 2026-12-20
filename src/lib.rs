@@ -2397,8 +2397,10 @@ impl Sim {
     // up to max iterations, until out_of_time says so before one, while a
     // candidate runs; each rolls out every running candidate on the same
     // draws, and with pruning, those behind the leader are pruned as it says.
-    // A rollout's searches stop at until (on its clock), the iteration then
-    // left midway, for the next step to go on with
+    // A rollout's searches stop at until (on its clock), and out_of_time is
+    // read before each rollout too, the read before an iteration standing for
+    // the first it runs, the iteration then left midway, for the next step to
+    // go on with
     fn step(
         &mut self,
         max: u64,
@@ -2422,6 +2424,7 @@ impl Sim {
             && self.candidates.iter().any(|c| c.state == SimState::Running)
             && !out_of_time()
         {
+            let mut rolled_any = false;
             // no room left under the cap: out of memory
             if memory.as_ref().is_some_and(|memory| !memory.has_room(1)) {
                 self.out_of_memory = true;
@@ -2459,6 +2462,10 @@ impl Sim {
                         {
                             continue;
                         }
+                        if rolled_any && out_of_time() {
+                            return Ok(stepped);
+                        }
+                        rolled_any = true;
                         let play = &candidate.play;
                         let (game_config, klv) = (&self.game_config, &self.klv.klv);
                         let theirs = &mut self.theirs;
@@ -2526,6 +2533,11 @@ impl Sim {
                     ));
                     continue;
                 }
+                if rolled_any && out_of_time() {
+                    self.midway = Some(SimMidway::Rollouts);
+                    return Ok(stepped);
+                }
+                rolled_any = true;
                 let Some((objective, spread, win, points, leaves)) = rollout(
                     &mut self.simmer,
                     &self.game_config,
@@ -2585,6 +2597,11 @@ impl Sim {
                         self.random_rows.push((row.win_rate, row.equity));
                         continue;
                     }
+                    if rolled_any && out_of_time() {
+                        self.midway = Some(SimMidway::Random);
+                        return Ok(stepped);
+                    }
+                    rolled_any = true;
                     let Some((_, spread, win, _, _)) = rollout(
                         &mut arm.simmer,
                         &self.game_config,
@@ -10646,8 +10663,9 @@ mod tests {
     #[test]
     fn a_sim_steps_until_its_time_is_up() {
         let sim = cat_sim("tiny-sim-clock");
-        // the clock reads 0, 1, 2, ... a call: the deadline is 0 + 3.5, and
-        // the reads before iterations read 1, 2, 3, then 4
+        // the clock reads 0, 1, 2, ... a call: the deadline is 0 + 6.5, and
+        // the reads before iterations and their second rollouts read 1 to 6,
+        // then 7
         let clock = std::cell::Cell::new(0.0);
         let now = || {
             let t = clock.get();
@@ -10657,7 +10675,7 @@ mod tests {
         let answer = report(
             &do_sim_step(
                 sim,
-                &sim_step_request(r#"{"ms":3.5,"prune":false}"#),
+                &sim_step_request(r#"{"ms":6.5,"prune":false}"#),
                 now,
                 no_time,
             )
