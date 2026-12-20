@@ -122,7 +122,7 @@ left within it is the next call's. Without a cap, a call grows its memory until
 the browser refuses it more.
 
 A call that cannot get the memory it needs throws "out_of_memory", or, for a
-step, a line, or bag orders, says out_of_memory: true in its answer; each
+step, a line, or bag orders, says stopped: "memory" in its answer; each
 call's section says which, and what a later call can do.
 
 
@@ -1285,14 +1285,13 @@ The answer:
     the deepest pass finished; null before the search began and once it is
     done. Given in a brief answer too.
   part: [k, n], given only for a part of more than one.
-  out_of_memory: true when max_memory_mb stopped the step short of exact or
-    refused it room, so that the search has no room to go on; false otherwise.
-  out_of_memory_in: given only with out_of_memory: "moves" when the cap refused
-    room for an empty bag's moves, and "draws" when it stopped the draws that
-    draws_of asked for.
+  out_of_memory_in: given only with stopped "memory": "moves" when the cap
+    refused room for an empty bag's moves, and "draws" when it stopped the
+    draws that draws_of asked for.
   stopped: what stopped the last step's search short of the game's end, the
     depth every search asks for: "time" when its ms ran out, "memory" when
-    out_of_memory; null when the answer is exact (searched to the end) or no
+    max_memory_mb stopped it or refused it room, so that the search has no
+    room to go on; null when the answer is exact (searched to the end) or no
     step has solved. Given in a brief answer too. depth above is the depth the
     search finished.
 
@@ -1344,7 +1343,7 @@ unchanged. A step throws out_of_memory where its priority, or the first-move
 values it keeps, do not fit, and it throws when the rules let scoreless turns
 go on without end in the position, the message saying it is not solvable. When
 the cap stopped the draws that draws_of asked for, the answer comes as without
-draws_of, with out_of_memory true and out_of_memory_in "draws".
+draws_of, with stopped "memory" and out_of_memory_in "draws".
 
 endgame_line(handle, request) follows one play of an endgame with tiles in the
 bag to the game's end for one order of the bag. The request:
@@ -1368,13 +1367,11 @@ answers. The answer:
   scores: array of 2 numbers: each player's score at the game's end, in
     points, player 0 first, the racks counted as the game counts them.
   outcome: "win", "draw", or "loss": the mover's, by those scores.
-  out_of_memory: true when max_memory_mb stopped the line before the game's
-    end or refused it room; false otherwise.
   stopped: what stopped the line before the game's end: "time" when its ms
-    ran out, "memory" when out_of_memory; null when the line reached the
-    game's end. When stopped, line, scores, and outcome are null. Asked again
-    with the same play and order before the next step, it goes on from where
-    it stopped.
+    ran out, "memory" when max_memory_mb stopped it or refused it room; null
+    when the line reached the game's end. When stopped, line, scores, and
+    outcome are null. Asked again with the same play and order before the next
+    step, it goes on from where it stopped.
 
 endgame_line refuses an endgame with an empty bag and a play that does not
 fit.
@@ -1410,11 +1407,10 @@ The answer:
     "T", or "L", its outcome there under the endgame's model; and margins,
     array of numbers, the mover's lead at the game's end on each, in points;
     an order not walked yet reads "?", its margin 0.
-  out_of_memory: true when max_memory_mb stopped the walk before every order
-    asked was walked, or refused it room; false otherwise.
   stopped: what stopped the walk before every order asked was walked: "time"
-    when its ms ran out, "memory" when out_of_memory; null when every order
-    asked was walked. Asked again, the walk goes on from where it stopped.
+    when its ms ran out, "memory" when max_memory_mb stopped it or refused it
+    room; null when every order asked was walked. Asked again, the walk goes
+    on from where it stopped.
 
 The orders are walked as far as the page asks, on the endgame's table, and
 kept until the next step; it changes nothing a step answers. It refuses an

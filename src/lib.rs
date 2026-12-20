@@ -6646,7 +6646,6 @@ struct EndgameBrief<'a> {
     depth_in_progress: Option<Option<i8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<[usize; 2]>,
-    out_of_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     out_of_memory_in: Option<&'static str>,
     stopped: Option<&'static str>,
@@ -6816,9 +6815,6 @@ struct EndgameAnswer {
     // the part of the search it is, k of n (endgame_new's part)
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<[usize; 2]>,
-    // max_memory_mb stopped the step short of exact, or refused it room: the
-    // search has no room to go on
-    out_of_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     out_of_memory_in: Option<&'static str>,
     stopped: Option<&'static str>, // "time" or "memory": what stopped it short
@@ -7079,17 +7075,12 @@ impl Endgame {
             clock: Some(clock),
             stop: None,
         };
-        let began = clock();
         let found = solver.peg_line(progress, play, order, &limits);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
-        // stopped with time left, or at the cap: by the cap
-        let capped =
-            (self.max_memory).is_some_and(|bytes| memory() >= cap_bytes(bytes, (self.page)()));
-        let timed_out = (limits.time).is_some_and(|time| clock().saturating_sub(began) >= time);
         match found.map_err(wolges_err)? {
             Ok(line) => Ok((Some(line), false)),
-            Err(_) => Ok((None, capped || !timed_out)),
+            Err(stop) => Ok((None, matches!(stop, endgame::Stop::Memory))),
         }
     }
 
@@ -7131,24 +7122,12 @@ impl Endgame {
             self.orders.push(endgame::PegOrderResults::NONE);
             self.orders.len() - 1
         });
-        let began = clock();
-        let found = (solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]))
-            .map(|found| found.is_ok());
+        let found = solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
-        // stopped short of the orders asked: by the time asked (an order's
-        // solve it stopped refused too), the orders walked kept and the rest
-        // unwalked; by the cap where it stopped with time left, or at the cap
-        let capped =
-            (self.max_memory).is_some_and(|bytes| memory() >= cap_bytes(bytes, (self.page)()));
-        let timed_out = time.is_some_and(|time| clock().saturating_sub(began) >= time);
-        let found = match found {
-            Err(_) if timed_out && !capped => Ok(false),
-            found => found,
-        };
         match found.map_err(wolges_err)? {
-            true => Ok((Some(kept), None)),
-            false => Ok((Some(kept), Some(capped || !timed_out))),
+            Ok(_) => Ok((Some(kept), None)),
+            Err(stop) => Ok((Some(kept), Some(matches!(stop, endgame::Stop::Memory)))),
         }
     }
 
@@ -7480,7 +7459,7 @@ impl Endgame {
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
         let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
-            self.answer.out_of_memory = true;
+            self.answer.stopped = Some("memory");
             return Ok(());
         };
         match self.table.take() {
@@ -7526,7 +7505,6 @@ impl Endgame {
             EndgameAnswer {
                 stopped: stopped_by(peg.exact, peg.out_of_memory),
                 part: (n > 1).then_some([k, n]),
-                out_of_memory: peg.out_of_memory,
                 out_of_memory_in: None,
                 bag: self.bag,
                 steps,
@@ -7588,7 +7566,6 @@ impl Endgame {
             EndgameAnswer {
                 stopped: stopped_by(solved.exact, solved.out_of_memory),
                 part: None,
-                out_of_memory: solved.out_of_memory,
                 out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
                 bag: 0,
                 steps,
@@ -7646,7 +7623,7 @@ impl Endgame {
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
         let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
-            self.answer.out_of_memory = true;
+            self.answer.stopped = Some("memory");
             return Ok(());
         };
         match self.table.take() {
@@ -8144,7 +8121,6 @@ fn do_endgame_new(
         answer: EndgameAnswer {
             stopped: None,
             part: req.part.filter(|&[_, n]| n > 1),
-            out_of_memory: false,
             out_of_memory_in: None,
             bag,
             steps: 0,
@@ -8381,7 +8357,6 @@ fn do_endgame_step(
             moves: a.moves,
             depth_in_progress: a.depth_in_progress,
             part: a.part,
-            out_of_memory: a.out_of_memory,
             out_of_memory_in: a.out_of_memory_in,
             stopped: a.stopped,
         };
@@ -8425,14 +8400,14 @@ fn do_endgame_step(
         }) => {
             // the cap stopped the rows: the answer as it is, saying so
             let a = &mut endgame.answer;
-            let (was, was_in) = (a.out_of_memory, a.out_of_memory_in);
-            (a.out_of_memory, a.out_of_memory_in) = (true, Some("draws"));
+            let (was, was_in) = (a.stopped, a.out_of_memory_in);
+            (a.stopped, a.out_of_memory_in) = (Some("memory"), Some("draws"));
             let answer = match req.candidates_range {
                 Some(range) => endgame.answer_page(range, None),
                 None => endgame.answer_json(None),
             };
             let a = &mut endgame.answer;
-            (a.out_of_memory, a.out_of_memory_in) = (was, was_in);
+            (a.stopped, a.out_of_memory_in) = (was, was_in);
             return answer;
         }
         Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
@@ -8481,7 +8456,6 @@ struct EndgameLineAnswer<'a> {
     line: Option<EndgameLineJson<'a>>,
     scores: Option<[f64; 2]>,
     outcome: Option<&'static str>,
-    out_of_memory: bool,
     stopped: Option<&'static str>,
 }
 
@@ -8522,7 +8496,6 @@ fn do_endgame_line(
             std::cmp::Ordering::Equal => "draw",
             std::cmp::Ordering::Less => "loss",
         }),
-        out_of_memory,
         stopped: stopped_by(line.is_some(), out_of_memory),
     };
     serde_json::to_string(&answer).map_err(err_to_str)
@@ -8690,7 +8663,7 @@ fn do_endgame_bag_orders(
     let stopped =
         serde_json::to_string(&stopped_by(!stopped, out_of_memory)).map_err(err_to_str)?;
     Ok(format!(
-        r#"{{"classes":[{classes}],"plays":[{played}],"out_of_memory":{out_of_memory},"stopped":{stopped}}}"#
+        r#"{{"classes":[{classes}],"plays":[{played}],"stopped":{stopped}}}"#
     ))
 }
 
@@ -12977,7 +12950,7 @@ mod tests {
         assert_eq!(
             before,
             serde_json::json!({"bag": 0, "steps": 0, "nodes": 0, "exact": false,
-                "play": null, "spread": 0.0, "depth": 0, "line": [], "out_of_memory": false,
+                "play": null, "spread": 0.0, "depth": 0, "line": [],
                 "stopped": null})
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
@@ -13206,7 +13179,7 @@ mod tests {
             before,
             serde_json::json!({"bag": 1, "steps": 0, "nodes": 0, "exact": false,
                 "play": null, "spread": 0.0, "depth": 0, "candidates": [],
-                "endgames": 0, "out_of_memory": false, "depth_in_progress": null,
+                "endgames": 0, "depth_in_progress": null,
                 "stopped": null})
         );
         let answer = endgame_step(handle, r#"{"ms":60000}"#);
@@ -13735,7 +13708,7 @@ mod tests {
                 r#"]}],"plays":[{"index":0,"tiles":"#,
                 r#","results":""#,
                 r#"","margins":["#,
-                r#"]}],"out_of_memory":false,"stopped":null}"#,
+                r#"]}],"stopped":null}"#,
             ] {
                 assert!(raw.contains(shape), "{raw}");
             }
@@ -13823,7 +13796,7 @@ mod tests {
             frozen,
             over,
         );
-        assert_eq!(report(&step.unwrap())["out_of_memory"], true);
+        assert_eq!(report(&step.unwrap())["stopped"], "memory");
         do_endgame_free(handle).unwrap();
         // the freed endgame's bytes given back: the new one holds none yet
         let again = do_endgame_new(&req, none_held, grown).unwrap();
@@ -13858,7 +13831,7 @@ mod tests {
             before,
             serde_json::json!({"bag": 2, "steps": 0, "nodes": 0, "exact": false,
                     "play": null, "spread": 0.0, "depth": 0,
-                    "candidates": [], "endgames": 0, "out_of_memory": false,
+                    "candidates": [], "endgames": 0,
                     "depth_in_progress": null, "stopped": null}),
             "{name}"
         );
@@ -14160,7 +14133,6 @@ mod tests {
         let answer = |exact: bool, depth: i8, value: f64| EndgameAnswer {
             stopped: None,
             part: None,
-            out_of_memory: false,
             out_of_memory_in: None,
             bag: 0,
             steps: 1,
@@ -14269,7 +14241,11 @@ mod tests {
                     .unwrap(),
                 );
                 let short = answer["exact"] == false;
-                assert_eq!(answer["out_of_memory"], out && short, "{more}: {answer}");
+                assert_eq!(
+                    answer["stopped"] == "memory",
+                    out && short,
+                    "{more}: {answer}"
+                );
                 do_endgame_free(handle).unwrap();
             }
         }
@@ -14371,12 +14347,12 @@ mod tests {
             )
         };
         let refused = step(fake_held);
-        assert_eq!(refused["out_of_memory"], true, "{refused}");
+        assert_eq!(refused["stopped"], "memory", "{refused}");
         assert_eq!(refused["moves"], serde_json::Value::Null, "{refused}");
         assert_eq!(refused["play"], serde_json::Value::Null, "{refused}");
         FAKE_HELD.with(|held| held.set(0));
         let mut roomy = step(fake_held);
-        assert_eq!(roomy["out_of_memory"], false, "{roomy}");
+        assert_ne!(roomy["stopped"], "memory", "{roomy}");
         roomy
             .as_object_mut()
             .unwrap()
@@ -14400,7 +14376,7 @@ mod tests {
         )
         .unwrap();
         let step = endgame_step(handle, r#"{"ms":60000}"#);
-        assert_eq!(step["out_of_memory"], false, "{step}");
+        assert_ne!(step["stopped"], "memory", "{step}");
         let roomy = endgame_step(handle, r#"{"ms":0,"draws_of":0}"#);
         assert!(roomy["candidates"][0]["draws"].is_array(), "{roomy}");
         let kept = std::hint::black_box(vec![1u8; 2 << 20]);
@@ -14413,10 +14389,10 @@ mod tests {
             .max_memory = Some(1 << 20);
         let mut stopped = endgame_step(handle, r#"{"ms":0,"draws_of":0}"#);
         drop(kept);
-        assert_eq!(stopped["out_of_memory"], true, "{stopped}");
+        assert_eq!(stopped["stopped"], "memory", "{stopped}");
         assert_eq!(stopped["out_of_memory_in"], "draws", "{stopped}");
         let fields = stopped.as_object_mut().unwrap();
-        fields.insert("out_of_memory".into(), false.into());
+        fields.insert("stopped".into(), step["stopped"].clone());
         fields.remove("out_of_memory_in");
         assert_eq!(stopped, step);
         for field in ["play", "value", "win", "moves", "candidates"] {
@@ -14791,7 +14767,7 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(answer["out_of_memory"], true, "{answer}");
+        assert_eq!(answer["stopped"], "memory", "{answer}");
         do_endgame_free(none).unwrap();
         tiny_lexicon("tiny-end-refuse");
         let board = late_board(&[A, T, E]);
@@ -15742,16 +15718,7 @@ mod tests {
         assert_eq!(
             keys_of(&solved),
             [
-                "bag",
-                "depth",
-                "exact",
-                "line",
-                "nodes",
-                "out_of_memory",
-                "play",
-                "spread",
-                "steps",
-                "stopped",
+                "bag", "depth", "exact", "line", "nodes", "play", "spread", "steps", "stopped",
                 "value"
             ]
         );
