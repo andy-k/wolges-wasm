@@ -6712,6 +6712,18 @@ struct EndgameCandidate {
     bag_orders_won_adversarial: Option<Option<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bag_orders_won_cooperative: Option<Option<f64>>,
+    // those orders as the exact whole numbers they are twice (a win two, a tie
+    // one), null until valued
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of_valued"
+    )]
+    bag_orders_won_adversarial_halves: Option<Option<endgame::BigInt>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of_valued"
+    )]
+    bag_orders_won_cooperative_halves: Option<Option<endgame::BigInt>>,
     // with draws_of: the rows its whole draws hold (draws_range pages them)
     #[serde(skip_serializing_if = "Option::is_none")]
     draws_total: Option<usize>,
@@ -6751,6 +6763,16 @@ fn exact_count_of<S: serde::Serializer>(
     match count {
         Some(count) => exact_count(count, serializer),
         None => serializer.serialize_none(),
+    }
+}
+
+fn exact_count_of_valued<S: serde::Serializer>(
+    count: &Option<Option<endgame::BigInt>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count {
+        Some(Some(count)) => exact_count(count, serializer),
+        _ => serializer.serialize_none(),
     }
 }
 
@@ -7169,7 +7191,7 @@ impl Endgame {
             places.start.saturating_sub(valued_total)..places.end.saturating_sub(valued_total);
         // each valued move's bag orders won a whole or half count, rounded so
         // from the share's sum
-        let mut listed = (progress.answer_moves(places.clone()).iter())
+        let mut listed = (progress.answer_moves(places.clone()).into_iter())
             .map(|valued| EndgameCandidate {
                 play: (&valued.play).into(),
                 win: Some(valued.win_pct),
@@ -7185,6 +7207,8 @@ impl Endgame {
                 bag_orders_won_cooperative: replies.then_some(
                     (valued.cooperative_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
                 ),
+                bag_orders_won_adversarial_halves: replies.then_some(valued.adversarial_won_halves),
+                bag_orders_won_cooperative_halves: replies.then_some(valued.cooperative_won_halves),
                 draws_total: None,
                 exact: valued.exact,
                 cut: valued.cut,
@@ -7204,6 +7228,8 @@ impl Endgame {
             bag_orders_won: Some(None),
             bag_orders_won_adversarial: replies.then_some(None),
             bag_orders_won_cooperative: replies.then_some(None),
+            bag_orders_won_adversarial_halves: replies.then_some(None),
+            bag_orders_won_cooperative_halves: replies.then_some(None),
             draws_total: None,
             exact: false,
             cut: false,
@@ -7688,6 +7714,8 @@ impl Endgame {
                     bag_orders_won: None,
                     bag_orders_won_adversarial: None,
                     bag_orders_won_cooperative: None,
+                    bag_orders_won_adversarial_halves: None,
+                    bag_orders_won_cooperative_halves: None,
                     draws_total: None,
                     exact: first.exact,
                     cut: false,

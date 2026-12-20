@@ -1314,6 +1314,13 @@ Each candidate:
     a tie counting half, so a whole or half number (wins N of M bag orders, M
     being bag_orders); for a cut candidate, the most it can win; null for a
     play not yet valued.
+  bag_orders_won_adversarial, bag_orders_won_cooperative: under the
+    "adversarial" or "cooperative" model only, of the bag orders, how many it
+    wins under each reply model, a tie counting half; null for a play not yet
+    valued.
+  bag_orders_won_adversarial_halves, bag_orders_won_cooperative_halves: the
+    same counts, twice, as exact whole numbers (a win two, a tie one), however
+    large; null for a play not yet valued. Half of one is the exact count.
   draws: given only for draws_of's candidate: for each way the tiles may lie
     (with one tile in the bag, each tile it may be), an object of tiles, the
     bag's tiles; count, the deals that give them; value, the play's gain then;
