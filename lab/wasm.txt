@@ -587,9 +587,10 @@ WHAT THE OPPONENT MAY PLAY NEXT
 threats(request) answers what the opponent may play next on a board, by score
 alone, with no leave read, each rack the opponent may hold weighed by its
 chance. threats_new(request) makes the same question as a threats object and
-answers its handle. threats_step(handle, request) weighs it a step at a time,
-and threats_free(handle) frees it and answers undefined. The request of threats
-and threats_new:
+answers its handle, the racks the opponent may hold left to its steps.
+threats_step(handle, request) weighs it a step at a time, and
+threats_free(handle) frees it and answers undefined. The request of threats and
+threats_new:
 
   board: board, required. The board as the opponent will find it.
   lexicon, rules: strings, required.
@@ -620,16 +621,18 @@ the asking player would draw stay unseen, so a board with the asking player's
 play on it asks what may come after that play.
 
 The racks are weighed the likeliest first, and without a time limit every rack
-is counted exactly. threats lists every play first, whatever its time. In half
-the time left it counts the likeliest racks exactly, and in the rest it draws
-racks at random from those left, each as likely as its chance, reading the time
-once every 16 racks. Each sum is then the exact sum over the racks counted plus
-an unbiased estimate of the rest's from the racks drawn. With the same racks
-counted, the same seed draws the same racks.
+is counted exactly. threats deals the racks and lists every play first,
+whatever its time. In half the time left it counts the likeliest racks
+exactly, and in the rest it draws racks at random from those left, each as
+likely as its chance, reading the time after each rack. Each sum is then the
+exact sum over the racks counted plus an unbiased estimate of the rest's from
+the racks drawn. With the same racks counted, the same seed draws the same
+racks.
 
 The answer:
 
-  racks: how many distinct racks the opponent may hold.
+  racks: how many distinct racks the opponent may hold; 0 while the steps of a
+    threats object have not yet dealt them all.
   count: how many plays the opponent may make of the tiles unseen. Under
     WordSmog rules, the same tiles on the same squares count as one play,
     whatever their order, and plays lists one of them.
@@ -657,7 +660,8 @@ The answer:
     memory.
 
 threats and threats_new throw out_of_memory when the question does not fit in
-memory. An answer that does not fit comes with no plays and out_of_memory true.
+memory, and so does threats_step when the racks it deals do not. An answer
+that does not fit comes with no plays and out_of_memory true.
 Once the listing of the plays has run out of memory, later steps list no more.
 
 The request of threats_step:
@@ -670,11 +674,12 @@ The request of threats_step:
   square: [row, col] or null, required. List only the plays that place a tile
     on that square, in this answer; null for every play.
 
-A step first lists the plays not yet listed, within its time. Once every play
-is listed, it counts racks exactly for the first half of its time and draws
-racks for the rest, as threats does. Its answer is threats's, exact once every
-rack is counted. While the plays are still being listed, its plays are the best
-found so far and its chances are 0. A square off the board is refused.
+A step first deals and orders the racks the opponent may hold, then lists the
+plays not yet listed, within its time. Once every play is listed, it counts
+racks exactly for the first half of its time and draws racks for the rest, as
+threats does. Its answer is threats's, exact once every rack is counted. While
+the plays are still being listed, its plays are the best found so far and its
+chances are 0. A square off the board is refused.
 
 A threats object holds its lexicon, its rules, and all it has listed and
 weighed, until threats_free.

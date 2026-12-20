@@ -3810,33 +3810,92 @@ fn choose(n: usize, k: usize) -> f64 {
 }
 
 // each way to deal more tiles from tally (a count each tile) from tile on,
-// found with the ways to deal it: held, the tiles dealt so far, in tile order,
-// and rest, the tiles in tally from each tile on
+// found with the ways to deal it, while found says go on: held, the tiles
+// dealt so far, in tile order, and rest, the tiles in tally from each tile on.
+// Path holds the count taken of each tile on the way to a deal; resuming, the
+// deal to go on from (found again). True where found said stop, path then
+// holding the deal it stopped at
 fn deal(
-    tally: &[u8],
-    rest: &[usize],
-    tile: usize,
-    more: usize,
-    ways: f64,
+    (tally, rest): (&[u8], &[usize]),
+    (tile, more, ways): (usize, usize, f64),
     held: &mut Vec<u8>,
-    found: &mut dyn FnMut(&[u8], f64),
-) {
+    (path, resuming): (&mut [u8], &mut bool),
+    found: &mut dyn FnMut(&[u8], f64) -> bool,
+) -> bool {
     if more == 0 {
-        found(held, ways);
-        return;
+        *resuming = false;
+        return !found(held, ways);
     }
     if rest[tile] < more {
-        return;
+        return false;
     }
     let len = held.len();
-    for take in 0..=more.min(tally[tile] as usize) {
-        if take > 0 {
+    let first = if *resuming { path[tile] as usize } else { 0 };
+    held.extend(std::iter::repeat_n(tile as u8, first));
+    for take in first..=more.min(tally[tile] as usize) {
+        if take > first {
             held.push(tile as u8);
         }
+        path[tile] = take as u8;
         let ways = ways * choose(tally[tile] as usize, take);
-        deal(tally, rest, tile + 1, more - take, ways, held, found);
+        let next = (tile + 1, more - take, ways);
+        if deal((tally, rest), next, held, (path, resuming), found) {
+            return true;
+        }
     }
     held.truncate(len);
+    false
+}
+
+// the racks the opponent may hold while the steps make them (make_racks):
+// what the opponent holds; the leave (or the exchange's rack, by its place)
+// dealt next, and where its deal stopped (path, resuming); then, made, the
+// racks heap sorted, from the place sorting says (the heap built from its
+// end, or the racks taken from it, the place being its end); and how much is
+// made between looks at the clock
+struct ThreatMaking {
+    opponent: OpponentLeaves,
+    next: usize,
+    path: Vec<u8>,
+    resuming: bool,
+    sorting: Option<(bool, usize)>,
+    size: u64,
+}
+
+// the next size of work that took size from before to at: a size filling an
+// eighth of the time left to deadline, at least 1, at most twice size
+fn paced(size: u64, (before, at, deadline): (f64, f64, f64)) -> u64 {
+    let fits = (deadline - at).max(0.0) / 8.0 / (at - before).max(f64::MIN_POSITIVE);
+    ((size as f64 * fits) as u64).clamp(1, size.saturating_mul(2))
+}
+
+// the racks, likeliest first, and of equal chance in their tiles' order: so a
+// time cut weighs the most of them
+fn rack_order(rack_tiles: &Interned, a: &(u32, f64), b: &(u32, f64)) -> std::cmp::Ordering {
+    (b.1.total_cmp(&a.1)).then_with(|| {
+        rack_tiles
+            .get(a.0 as usize)
+            .cmp(rack_tiles.get(b.0 as usize))
+    })
+}
+
+// the heap over racks[..end] (the last in rack_order at the root) made whole
+// below at
+fn sift_down(racks: &mut [(u32, f64)], rack_tiles: &Interned, mut at: usize, end: usize) {
+    loop {
+        let mut child = 2 * at + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && rack_order(rack_tiles, &racks[child], &racks[child + 1]).is_lt() {
+            child += 1;
+        }
+        if !rack_order(rack_tiles, &racks[at], &racks[child]).is_lt() {
+            break;
+        }
+        racks.swap(at, child);
+        at = child;
+    }
 }
 
 // a play's squares it places a tile on, each as row * cols + col
@@ -4275,6 +4334,7 @@ struct Threats {
     opponent_rack: usize,
     racks: Vec<(u32, f64)>, // each rack's number in rack_tiles, its chance
     rack_tiles: Interned,
+    making: Option<ThreatMaking>, // the racks while they are made
     counted: usize,
     covered: f64,
     exact_sums: ThreatSums,
@@ -4590,30 +4650,9 @@ fn threats_in_room(
     let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
     let opponent_rack = rack_size.min(num_unseen);
     let opponent = opponent_leaves((req.known, req.kept, req.inferred), opponent_rack, unseen)?;
-    // each leave the opponent may keep, with its weight, read where it is
-    // held; none (no kept leaves, or an inference holding none) deals the
-    // whole rack
-    let held = match &opponent {
-        OpponentLeaves::Listed(listed) => listed.len(),
-        OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
-    };
-    let leaves = held.max(1);
-    let leave = |i: usize| match &opponent {
-        _ if held == 0 => (&[][..], 1.0),
-        OpponentLeaves::Listed(listed) => (&listed[i].0[..], listed[i].1),
-        OpponentLeaves::Inferred(inferred) => (inferred.leaves.leave(i), inferred.leaves.weight(i)),
-    };
-    // after an exchange, the racks its mover may hold now, each whole
-    let exchange_racks = match &opponent {
-        OpponentLeaves::Inferred(inferred) => inferred.racks.as_deref(),
-        OpponentLeaves::Listed(_) => None,
-    };
-    let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
-
-    // the racks the opponent may hold, each its chance: a leave's chance, and
-    // the rest of the rack dealt from the tiles unseen but the leave's
-    let rack_tiles = &mut room.rack_tiles;
-    rack_tiles.clear();
+    // the racks the opponent may hold are made by the steps (make_racks)
+    room.rack_tiles.clear();
+    room.racks.clear();
     let ThreatDeal {
         left,
         rest,
@@ -4635,81 +4674,11 @@ fn threats_in_room(
     }
     left.resize(alphabet_len, 0);
     rest.resize(alphabet_len + 1, 0);
-    let mut refused = false;
-    if let Some(racks) = exchange_racks {
-        // each rack whole, its chance its weight's share: none dealt
-        let total = racks.total();
-        racks.each_rack(|_, counts, weight| {
-            if refused {
-                return;
-            }
-            rack.clear();
-            rack.extend(
-                (0u8..)
-                    .zip(counts.iter())
-                    .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
-            );
-            if chances.try_reserve(1).is_err() {
-                refused = true;
-                return;
-            }
-            let chance = weight / total;
-            match rack_tiles.add(rack) {
-                Some((id, false)) => chances[id as usize] += chance,
-                Some((_, true)) => chances.push(chance),
-                None => refused = true,
-            }
-        });
-    }
-    for (leave, weight) in (0..leaves).map(leave) {
-        if exchange_racks.is_some() {
-            break;
-        }
-        if weight == 0.0 {
-            continue;
-        }
-        left.copy_from_slice(unseen);
-        for &tile in leave {
-            left[tile as usize] -= 1;
-        }
-        for tile in (0..left.len()).rev() {
-            rest[tile] = rest[tile + 1] + left[tile] as usize;
-        }
-        let more = opponent_rack - leave.len();
-        let chance = weight / total / choose(rest[0], more);
-        deal(left, rest, 0, more, chance, held, &mut |dealt, ways| {
-            if refused {
-                return;
-            }
-            rack.clear();
-            rack.extend_from_slice(leave);
-            rack.extend_from_slice(dealt);
-            rack.sort_unstable();
-            if chances.try_reserve(1).is_err() {
-                refused = true;
-                return;
-            }
-            match rack_tiles.add(rack) {
-                Some((id, false)) => chances[id as usize] += ways,
-                Some((_, true)) => chances.push(ways),
-                None => refused = true,
-            }
-        });
-    }
-    let racks = &mut room.racks;
-    racks.clear();
-    if refused || racks.try_reserve_exact(chances.len()).is_err() {
+    let mut path = Vec::new();
+    if path.try_reserve_exact(alphabet_len).is_err() {
         return Err(OUT_OF_MEMORY.into());
     }
-    racks.extend((0..).zip(chances.iter().copied()));
-    // the likeliest racks first, so a time cut weighs the most of them
-    racks.sort_unstable_by(|a, b| {
-        (b.1.total_cmp(&a.1)).then_with(|| {
-            rack_tiles
-                .get(a.0 as usize)
-                .cmp(rack_tiles.get(b.0 as usize))
-        })
-    });
+    path.resize(alphabet_len, 0);
 
     room.pool.clear();
     room.weigher.rack_square.clear();
@@ -4788,6 +4757,14 @@ fn threats_in_room(
         opponent_rack,
         racks: room.racks,
         rack_tiles: room.rack_tiles,
+        making: Some(ThreatMaking {
+            opponent,
+            next: 0,
+            path,
+            resuming: false,
+            sorting: None,
+            size: 1,
+        }),
         counted: 0,
         covered: 0.0,
         rng: rand::rngs::ChaCha20Rng::seed_from_u64(seed),
@@ -4941,7 +4918,8 @@ impl Threats {
                 0
             }
             // a window of n multisets walks at most n blank choices
-            ThreatPass::Lanes(lanes, window, part) if jumbled && aggregate => {
+            // (a classic game's walk, at most n nodes, in every pass)
+            ThreatPass::Lanes(lanes, window, part) if aggregate || !jumbled => {
                 let budget = window.end - window.start;
                 self.move_generator.pool_plays_best_part(
                     &board_snapshot,
@@ -5092,9 +5070,7 @@ impl Threats {
             walked = true;
             if let Some(deadline) = deadline {
                 at = now();
-                let fits = (deadline - at).max(0.0) / 8.0 / (at - before).max(f64::MIN_POSITIVE);
-                walk.size =
-                    ((walk.size as f64 * fits) as u64).clamp(1, walk.size.saturating_mul(2));
+                walk.size = paced(walk.size, (before, at, deadline));
             }
             let stopped = walk.part.stopped_at();
             if walk.seen <= to && stopped.is_none() {
@@ -5134,6 +5110,191 @@ impl Threats {
         let to = if deadline.is_some() { at } else { now() };
         self.list_ms += to - from;
         Ok(Some(to))
+    }
+
+    // the racks the opponent may hold made (ThreatMaking), till deadline if
+    // given: whether they all are. Each rack's chance is a leave's chance and
+    // the rest of the rack dealt from the tiles unseen but the leave's (after
+    // an exchange, each rack whole, its chance its weight's share)
+    fn make_racks(
+        &mut self,
+        deadline: Option<f64>,
+        now: &impl Fn() -> f64,
+    ) -> Result<bool, String> {
+        let Some(mut making) = self.making.take() else {
+            return Ok(true);
+        };
+        let opponent_rack = self.opponent_rack;
+        let unseen = &self.available_tally;
+        let rack_tiles = &mut self.rack_tiles;
+        let racks = &mut self.racks;
+        let ThreatDeal {
+            left,
+            rest,
+            held,
+            rack,
+            chances,
+        } = &mut self.deal;
+        // each leave the opponent may keep, with its weight, read where it is
+        // held; none (no kept leaves, or an inference holding none) deals the
+        // whole rack
+        let opponent = &making.opponent;
+        let kept = match opponent {
+            OpponentLeaves::Listed(listed) => listed.len(),
+            OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
+        };
+        let leaves = kept.max(1);
+        let leave = |i: usize| match opponent {
+            _ if kept == 0 => (&[][..], 1.0),
+            OpponentLeaves::Listed(listed) => (&listed[i].0[..], listed[i].1),
+            OpponentLeaves::Inferred(inferred) => {
+                (inferred.leaves.leave(i), inferred.leaves.weight(i))
+            }
+        };
+        // after an exchange, the racks its mover may hold now, each whole
+        let exchange_racks = match opponent {
+            OpponentLeaves::Inferred(inferred) => inferred.racks.as_deref(),
+            OpponentLeaves::Listed(_) => None,
+        };
+        let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
+        let mut at = deadline.map(|_| now());
+        loop {
+            let before = at;
+            let mut budget = if deadline.is_some() {
+                making.size
+            } else {
+                u64::MAX
+            };
+            let mut refused = false;
+            let mut add = |tiles: &[u8], chance: f64| {
+                if budget == 0 {
+                    return false;
+                }
+                budget -= 1;
+                if chances.try_reserve(1).is_err() {
+                    refused = true;
+                    return false;
+                }
+                match rack_tiles.add(tiles) {
+                    Some((id, false)) => chances[id as usize] += chance,
+                    Some((_, true)) => chances.push(chance),
+                    None => refused = true,
+                }
+                !refused
+            };
+            let done = match making.sorting {
+                None => match exchange_racks {
+                    Some(racks) => {
+                        let total = racks.total();
+                        // each rack's counts, a count a letter of its own
+                        left.resize(racks.num_letters(), 0);
+                        let stopped =
+                            racks.each_rack_from(making.next, left, |_, counts, weight| {
+                                rack.clear();
+                                rack.extend((0u8..).zip(counts.iter()).flat_map(
+                                    |(tile, &count)| std::iter::repeat_n(tile, count as usize),
+                                ));
+                                add(rack, weight / total)
+                            });
+                        making.next = stopped.unwrap_or(0);
+                        stopped.is_none()
+                    }
+                    None => {
+                        let mut stopped = false;
+                        while !stopped && making.next < leaves {
+                            let (leave, weight) = leave(making.next);
+                            if weight == 0.0 {
+                                making.next += 1;
+                                continue;
+                            }
+                            left.copy_from_slice(unseen);
+                            for &tile in leave {
+                                left[tile as usize] -= 1;
+                            }
+                            for tile in (0..left.len()).rev() {
+                                rest[tile] = rest[tile + 1] + left[tile] as usize;
+                            }
+                            let more = opponent_rack - leave.len();
+                            let chance = weight / total / choose(rest[0], more);
+                            held.clear();
+                            stopped = deal(
+                                (left, rest),
+                                (0, more, chance),
+                                held,
+                                (&mut making.path, &mut making.resuming),
+                                &mut |dealt, ways| {
+                                    rack.clear();
+                                    rack.extend_from_slice(leave);
+                                    rack.extend_from_slice(dealt);
+                                    rack.sort_unstable();
+                                    add(rack, ways)
+                                },
+                            );
+                            making.resuming = stopped;
+                            if !stopped {
+                                making.next += 1;
+                            }
+                        }
+                        !stopped
+                    }
+                },
+                Some(_) => false,
+            };
+            if refused {
+                self.making = Some(making);
+                return Err(OUT_OF_MEMORY.into());
+            }
+            if done {
+                // every rack made: the heap built from its last parent on, a
+                // sift paced afresh
+                racks.clear();
+                if racks.try_reserve_exact(chances.len()).is_err() {
+                    self.making = Some(making);
+                    return Err(OUT_OF_MEMORY.into());
+                }
+                racks.extend((0..).zip(chances.iter().copied()));
+                making.sorting = Some((true, racks.len() / 2));
+                making.size = 1;
+            } else if let Some((building, mut place)) = making.sorting {
+                let len = racks.len();
+                let mut sifts = budget;
+                if building {
+                    while place > 0 && sifts > 0 {
+                        place -= 1;
+                        sift_down(racks, rack_tiles, place, len);
+                        sifts -= 1;
+                    }
+                    if place > 0 {
+                        making.sorting = Some((true, place));
+                    } else {
+                        making.sorting = Some((false, len));
+                        place = len;
+                    }
+                }
+                if let Some((false, _)) = making.sorting {
+                    while place > 1 && sifts > 0 {
+                        place -= 1;
+                        racks.swap(0, place);
+                        sift_down(racks, rack_tiles, 0, place);
+                        sifts -= 1;
+                    }
+                    if place <= 1 {
+                        return Ok(true);
+                    }
+                    making.sorting = Some((false, place));
+                }
+            }
+            let (Some(deadline), Some(before)) = (deadline, before) else {
+                continue;
+            };
+            let now_at = now();
+            at = Some(now_at);
+            making.size = paced(making.size, (before, now_at, deadline));
+            if now_at >= deadline {
+                self.making = Some(making);
+                return Ok(false);
+            }
+        }
     }
 
     // the racks not yet counted counted exactly, the likeliest first, till
@@ -5176,6 +5337,8 @@ impl Threats {
         {
             self.new_walk(most, 0);
         }
+        // the racks made first, within the time
+        let weigh = weigh && self.make_racks(deadline, now)?;
         let walked_to = if weigh {
             self.walk_lanes(deadline, now)?
         } else {
@@ -5196,8 +5359,7 @@ impl Threats {
             };
             let from = self.counted;
             while weigh && self.counted < self.racks.len() {
-                let r = self.counted - from;
-                if r.is_multiple_of(16) && r > 0 && half.is_some_and(|half| now() >= half) {
+                if self.counted > from && half.is_some_and(|half| now() >= half) {
                     break;
                 }
                 let (rack, chance) = self.racks[self.counted];
@@ -5231,9 +5393,7 @@ impl Threats {
                     refused = true;
                 }
                 while rest_chance > 0.0
-                    && !(samples.is_multiple_of(16)
-                        && samples > 0
-                        && deadline.is_some_and(|deadline| now() >= deadline))
+                    && !(samples > 0 && deadline.is_some_and(|deadline| now() >= deadline))
                 {
                     let at = self.rng.random::<f64>() * rest_chance;
                     let i = (upto.partition_point(|&upto| upto <= at)).min(upto.len() - 1);
@@ -5365,6 +5525,7 @@ fn do_threats(req_str: &str, now: impl Fn() -> f64) -> Result<String, String> {
     let deadline = threats_deadline(req.ms, &now)?;
     let square = req.square;
     let mut threats = threats_made(req)?;
+    threats.make_racks(None, &now)?;
     threats.new_walk(threats.count_asked.unwrap_or(usize::MAX), 0);
     let listed = threats.walk_lanes(None, &now)?.unwrap_or_else(&now);
     let half = deadline.map(|deadline| listed + (deadline - listed).max(0.0) / 2.0);
@@ -14759,9 +14920,10 @@ mod tests {
         );
     }
 
-    // ms run out (a clock moving a whole ms each read): the half of it left
-    // after the listing is gone once 16 racks are counted, the likeliest
-    // first: the 7 with one S (2 ways in 36 each), then of those dealt 1 way,
+    // ms run out (a clock moving a whole ms each read, read after each rack):
+    // the half of 34 ms left after the listing is gone once 16 racks are
+    // counted, the likeliest first: the 7 with one S (2 ways in 36 each), then
+    // of those dealt 1 way,
     // in tile order, the one with no S and 8 with two. They hold 23/36 of the
     // chance and the plays 22/36 of it. Then 16 racks are drawn from the 13
     // left, each with two S, so each play's chance is estimated at 22/36 plus
@@ -14773,7 +14935,7 @@ mod tests {
         let rack = [0, 0, I, I, I, I, I];
         tiny_lexicon("tiny-threats");
         let req = threats_request(&format!(
-            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":0,"seed":7}}"#,
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":34,"seed":7}}"#,
             serde_json::to_string(&rack).unwrap(),
             threats_board(&unseen, &rack),
         ));
@@ -14787,8 +14949,8 @@ mod tests {
             let answer = do_threats(&req, now).unwrap();
             assert_eq!(
                 clock.get(),
-                5.0,
-                "read when asked, listing, listed, cut, drawn"
+                35.0,
+                "read when asked, listing, listed, then after each rack counted and drawn"
             );
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
@@ -14846,9 +15008,9 @@ mod tests {
         }
     }
 
-    // threats a step at a time: a step whose time is up at its first read of
-    // the clock (each read moves it on) counts 16 racks, the likeliest, and
-    // draws 16 from the rest, as threats with ms does; a step with no ms
+    // threats a step at a time: a step of 32 ms (each read moving the clock 1
+    // ms on, read after each rack) counts 16 racks, the likeliest, and draws
+    // 16 from the rest, as threats with ms does; a step with no ms
     // counts the rest, the answer then exact and as threats gives it. Freed
     // once only, and no step after.
     #[test]
@@ -14875,7 +15037,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
         while step(r#""ms":1"#)["walked"] != 1.0 {}
-        let first = step(r#""ms":1"#);
+        let first = step(r#""ms":32"#);
         assert_eq!(first["exact"], false);
         assert_near(&first["covered"], 23.0 / 36.0);
         assert_eq!(first["samples"], 16);
@@ -15042,7 +15204,16 @@ mod tests {
         ))
     }
 
+    // run alone though only its own thread is refused: the question let go
+    // inside the refusal gives its room back past every rules, whose locks a
+    // test beside it may not yet have taken, the first take of one allocating
     #[test]
+    fn a_refused_threats_handle_does_not_use_a_number_alone() {
+        alone("tests::a_refused_threats_handle_does_not_use_a_number");
+    }
+
+    #[test]
+    #[ignore = "run alone by a_refused_threats_handle_does_not_use_a_number_alone"]
     fn a_refused_threats_handle_does_not_use_a_number() {
         let req = many_threats();
         let make = || threats_made(serde_json::from_str(&req).unwrap()).unwrap();
@@ -15082,7 +15253,8 @@ mod tests {
         // enough to deal one tile, but not for the per-square score scratch
         let refused = refusing_from(768, || make(small));
         assert_eq!(refused.err().as_deref(), Some(OUT_OF_MEMORY));
-        let retried = make(serde_json::from_str(&req).unwrap()).unwrap();
+        let mut retried = make(serde_json::from_str(&req).unwrap()).unwrap();
+        assert_eq!(retried.make_racks(None, &|| 0.0), Ok(true));
         assert_eq!(retried.racks.as_slice(), &[(0, 1.0)]);
         assert_eq!(retried.pool, [A]);
     }
