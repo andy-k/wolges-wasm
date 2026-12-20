@@ -15344,22 +15344,21 @@ mod tests {
         ))
     }
 
-    // run alone though only its own thread is refused: the question let go
-    // inside the refusal gives its room back past every rules, whose locks a
-    // test beside it may not yet have taken, the first take of one allocating
     #[test]
-    fn a_refused_threats_handle_does_not_use_a_number_alone() {
-        alone("tests::a_refused_threats_handle_does_not_use_a_number");
-    }
-
-    #[test]
-    #[ignore = "run alone by a_refused_threats_handle_does_not_use_a_number_alone"]
     fn a_refused_threats_handle_does_not_use_a_number() {
         let req = many_threats();
         let make = || threats_made(serde_json::from_str(&req).unwrap()).unwrap();
         let mut made = ThreatsMade::default();
         let threats = make();
-        let refused = refusing_from(256, || made.insert(threats));
+        // the bytes the handles' first growth takes
+        let growth = refusing_from(usize::MAX - 1, || {
+            let mut handles = ThreatsMade::default();
+            let room = handles.live.try_reserve(1).map(|()| ROOM.get());
+            usize::MAX - 1 - room.unwrap()
+        });
+        // that growth refused, while the question let go inside the refusal
+        // takes what it takes (the first lock of a rules another test made)
+        let refused = refusing_from(growth - 1, || made.insert(threats));
         assert_eq!(refused.err().as_deref(), Some(OUT_OF_MEMORY));
         assert!(made.live.is_empty());
         assert_eq!(made.insert(make()).unwrap(), 1);
