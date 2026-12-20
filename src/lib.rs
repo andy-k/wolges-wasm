@@ -7056,7 +7056,8 @@ impl Endgame {
     // with tiles in the bag, a play's results over the grouped bag orders of
     // its class at (EndgameSolver::peg_orders), walked on from those walked
     // before since the last step, on the table earlier steps kept, under the
-    // memory cap
+    // memory cap: where they are kept (none where the cap refused the walk
+    // room), and, where a limit stopped the walk, whether the cap did
     fn bag_orders(
         &mut self,
         play: &movegen::Play,
@@ -7064,14 +7065,14 @@ impl Endgame {
         clock: endgame::Clock,
         memory: fn() -> usize,
         time: Option<std::time::Duration>,
-    ) -> Result<(usize, bool), String> {
+    ) -> Result<(Option<usize>, Option<bool>), String> {
         let cap = self.cap(memory);
         let Some(progress) = self.peg_bag.as_mut() else {
             return Err("endgame_bag_orders: only with tiles in the bag".into());
         };
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
         let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
-            return Err(OUT_OF_MEMORY.into());
+            return Ok((None, Some(true)));
         };
         if let Some(table) = self.table.take()
             && solver.give_table(table).is_err()
@@ -7097,7 +7098,7 @@ impl Endgame {
         self.solver = Some(solver.into_kept());
         // stopped short of the orders asked: by the time asked (an order's
         // solve it stopped refused too), the orders walked kept and the rest
-        // unwalked, else by the cap
+        // unwalked; by the cap where it stopped with time left, or at the cap
         let capped =
             (self.max_memory).is_some_and(|bytes| memory() >= cap_bytes(bytes, (self.page)()));
         let timed_out = time.is_some_and(|time| clock().saturating_sub(began) >= time);
@@ -7106,9 +7107,8 @@ impl Endgame {
             found => found,
         };
         match found.map_err(wolges_err)? {
-            true => Ok((kept, false)),
-            false if time.is_some() && !capped => Ok((kept, true)),
-            false => Err(OUT_OF_MEMORY.into()),
+            true => Ok((Some(kept), None)),
+            false => Ok((Some(kept), Some(capped || !timed_out))),
         }
     }
 
@@ -8550,6 +8550,7 @@ fn do_endgame_bag_orders(
     let (plays, from, count, ms) = bag_orders_request(req_str)?;
     let started = clock();
     let mut stopped = false;
+    let mut out_of_memory = false;
     let mut endgames = ENDGAMES.lock().map_err(err_to_str)?;
     let endgame = endgames
         .live
@@ -8622,55 +8623,68 @@ fn do_endgame_bag_orders(
         let time =
             ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0).saturating_sub(spent));
         let (kept, stop) = endgame.bag_orders(&play, from..to, clock, memory, time)?;
-        stopped |= stop;
-        let results = &endgame.orders[kept];
+        if let Some(by_cap) = stop {
+            stopped = true;
+            out_of_memory |= by_cap;
+        }
+        // none kept: the cap refused the walk room, every order unwalked
+        let results = kept.map(|kept| &endgame.orders[kept]);
         if !played.is_empty() {
             played.push(',');
         }
-        played.push_str(&format!(r#"{{"index":{index},"tiles":{tiles},"results":""#));
-        played.extend(
-            results.outcomes[from..to]
-                .iter()
-                .map(|&outcome| outcome as char),
-        );
-        played.push_str(r#"","margins":["#);
-        for (i, &lead) in results.leads[from..to].iter().enumerate() {
-            if i > 0 {
-                played.push(',');
-            }
-            let margin = points(equity::Equity::new(lead));
-            played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
-        }
-        played.push(']');
+        played.push_str(&format!(r#"{{"index":{index},"tiles":{tiles},"#));
+        let all = results.map(|results| (&results.outcomes[..], &results.leads[..]));
+        push_bag_results(&mut played, "", all, from..to)?;
         // under a reply model, each model's results and margins too
         let progress = endgame.peg_bag.as_ref();
         if progress.is_some_and(|progress| progress.walks_both_replies()) {
-            for (name, model) in [
-                ("adversarial", &results.adversarial),
-                ("cooperative", &results.cooperative),
-            ] {
-                played.push_str(&format!(r#","results_{name}":""#));
-                played.extend(
-                    model.outcomes[from..to]
-                        .iter()
-                        .map(|&outcome| outcome as char),
-                );
-                played.push_str(&format!(r#"","margins_{name}":["#));
-                for (i, &lead) in model.leads[from..to].iter().enumerate() {
-                    if i > 0 {
-                        played.push(',');
-                    }
-                    let margin = points(equity::Equity::new(lead));
-                    played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
-                }
-                played.push(']');
+            let models = results.map(|results| [&results.adversarial, &results.cooperative]);
+            for (i, name) in ["adversarial", "cooperative"].into_iter().enumerate() {
+                let all = models.map(|models| (&models[i].outcomes[..], &models[i].leads[..]));
+                played.push(',');
+                push_bag_results(&mut played, name, all, from..to)?;
             }
         }
         played.push('}');
     }
+    let stopped =
+        serde_json::to_string(&stopped_by(!stopped, out_of_memory)).map_err(err_to_str)?;
     Ok(format!(
-        r#"{{"classes":[{classes}],"plays":[{played}],"stopped":{stopped}}}"#
+        r#"{{"classes":[{classes}],"plays":[{played}],"out_of_memory":{out_of_memory},"stopped":{stopped}}}"#
     ))
+}
+
+// a play's results and margins over the orders at, as endgame_bag_orders
+// writes them (named for a reply model: results_<name>, margins_<name>), each
+// order "?" with margin 0 where none are kept
+fn push_bag_results(
+    played: &mut String,
+    name: &str,
+    all: Option<(&[u8], &[i32])>,
+    at: std::ops::Range<usize>,
+) -> Result<(), String> {
+    let suffix = if name.is_empty() { "" } else { "_" };
+    played.push_str(r#""results"#);
+    played.push_str(suffix);
+    played.push_str(name);
+    played.push_str(r#"":""#);
+    for i in at.clone() {
+        played.push(all.map_or('?', |(outcomes, _)| outcomes[i] as char));
+    }
+    played.push_str(r#"","margins"#);
+    played.push_str(suffix);
+    played.push_str(name);
+    played.push_str(r#"":["#);
+    for i in at.clone() {
+        if i > at.start {
+            played.push(',');
+        }
+        let lead = all.map_or(0, |(_, leads)| leads[i]);
+        let margin = points(equity::Equity::new(lead));
+        played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
+    }
+    played.push(']');
+    Ok(())
 }
 
 // an endgame let go, with its table and the tables it holds
@@ -13680,7 +13694,7 @@ mod tests {
                 r#"]}],"plays":[{"index":0,"tiles":"#,
                 r#","results":""#,
                 r#"","margins":["#,
-                r#"]}],"stopped":false}"#,
+                r#"]}],"out_of_memory":false,"stopped":null}"#,
             ] {
                 assert!(raw.contains(shape), "{raw}");
             }
@@ -13718,11 +13732,11 @@ mod tests {
         let whole = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
         begun(whole);
         let all = asked(whole, "null", frozen);
-        assert_eq!(all["stopped"], false, "{all}");
+        assert!(all["stopped"].is_null(), "{all}");
         let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
         begun(handle);
         let part = asked(handle, "1", ticking);
-        assert_eq!(part["stopped"], true, "{part}");
+        assert_eq!(part["stopped"], "time", "{part}");
         let played = &part["plays"][0];
         let results = played["results"].as_str().unwrap();
         assert!(results.contains('?'), "{part}");
@@ -13731,7 +13745,7 @@ mod tests {
             assert!(result != '?' || margin == 0.0, "{part}");
         }
         let rest = asked(handle, "null", frozen);
-        assert_eq!(rest["stopped"], false, "{rest}");
+        assert!(rest["stopped"].is_null(), "{rest}");
         assert_eq!(rest["plays"], all["plays"]);
         do_endgame_free(whole).unwrap();
         do_endgame_free(handle).unwrap();

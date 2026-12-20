@@ -122,8 +122,8 @@ left within it is the next call's. Without a cap, a call grows its memory until
 the browser refuses it more.
 
 A call that cannot get the memory it needs throws "out_of_memory", or, for a
-step or a line, says out_of_memory: true in its answer; each call's section
-says which, and what a later call can do.
+step, a line, or bag orders, says out_of_memory: true in its answer; each
+call's section says which, and what a later call can do.
 
 
 SHARED SHAPES
@@ -1409,13 +1409,15 @@ The answer:
     "T", or "L", its outcome there under the endgame's model; and margins,
     array of numbers, the mover's lead at the game's end on each, in points;
     an order not walked yet reads "?", its margin 0.
-  stopped: true when ms ran out before every order asked was walked; asked
-    again, the walk goes on from where it stopped.
+  out_of_memory: true when max_memory_mb stopped the walk before every order
+    asked was walked, or refused it room; false otherwise.
+  stopped: what stopped the walk before every order asked was walked: "time"
+    when its ms ran out, "memory" when out_of_memory; null when every order
+    asked was walked. Asked again, the walk goes on from where it stopped.
 
 The orders are walked as far as the page asks, on the endgame's table, and
-kept until the next step; it changes nothing a step answers. It throws
-out_of_memory where the cap stops it, and refuses an endgame with an empty
-bag and a place that names no candidate.
+kept until the next step; it changes nothing a step answers. It refuses an
+endgame with an empty bag and a place that names no candidate.
 
 endgame_prioritize(handle, ids) saves a priority for every later step of an
 endgame: the plays named by ids, a Uint32Array of ids in its shortlist, in that
