@@ -13770,16 +13770,17 @@ mod tests {
     // endgame under the same cap is made and solves, what the freed one left
     // within the page the new one's to take; every measure fixed, so the
     // tests running beside it, which share the program's count of bytes held,
-    // cannot move it
+    // cannot move it, and the page all memory, so the room their growths
+    // reserve in the program's count cannot take the new one's
     #[test]
     fn a_freed_endgame_leaves_the_pages_memory_to_the_next() {
         // the page's memory, grown past the cap of 4 MiB and kept so
         fn grown() -> usize {
-            8 << 20
+            usize::MAX
         }
-        // the bytes held, as the step's cap reads them: past even the page's
+        // the bytes held, as the step's cap reads them: the page's whole
         fn over() -> usize {
-            16 << 20
+            usize::MAX
         }
         let rack = [S, B, D, F, G, H, I];
         let others = [E, S, B, D, F, G, H, I, J];
