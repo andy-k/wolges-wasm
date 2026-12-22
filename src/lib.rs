@@ -2170,6 +2170,43 @@ struct SimCandidate {
     plies: Vec<SimPly>,
 }
 
+impl SimCandidate {
+    // a rollout's results taken into the statistics: its objective, equity,
+    // points, leaves, and chance to win, and the plies it played (a ply's
+    // stats from the first rollout to reach it on)
+    fn take_rolled(
+        &mut self,
+        (rack_size, turn, num_players): (u8, usize, usize),
+        (objective, equity, win, points, leaves): (f64, f64, f64, f64, f64),
+        played: &[simmer::PlyPlayed],
+    ) {
+        self.objective.update(objective);
+        self.equity.update(equity);
+        self.spread.update(points);
+        self.leaves.update(leaves);
+        self.win.update(win);
+        if self.plies.len() < played.len() {
+            self.plies.resize_with(played.len(), SimPly::default);
+        }
+        let mut lead = match &self.play {
+            movegen::Play::Place { score, .. } if !self.challenged_off => score.raw() as f64,
+            _ => 0.0,
+        };
+        for (i, (ply, played)) in self.plies.iter_mut().zip(played).enumerate() {
+            let score = simmer::spread_points(played.score);
+            ply.score.update(score);
+            ply.bingo
+                .update(if played.tiles == rack_size { 1.0 } else { 0.0 });
+            if ply_player(turn, num_players, i) == turn {
+                lead += played.score as f64;
+            } else {
+                lead -= played.score as f64;
+            }
+            ply.lead.update(lead / equity::SCALE as f64);
+        }
+    }
+}
+
 // a sim a caller steps, stops, resumes, and changes: the position, the tables
 // it was made with (held here, so that evicting their names cannot pull them
 // away), the simmer prepared on it, the plies a rollout plays (none: every ply
@@ -2658,36 +2695,11 @@ impl Sim {
                     candidate.random_equities.resize(len, f64::NAN);
                     candidate.random_equities.push(equity);
                 }
-                candidate.objective.update(objective);
-                candidate.equity.update(equity);
-                candidate.spread.update(points);
-                candidate.leaves.update(leaves);
-                candidate.win.update(win);
-                // a ply's stats from the first rollout to reach it on
-                if candidate.plies.len() < num_plies {
-                    candidate.plies.resize_with(num_plies, SimPly::default);
-                }
-                let mut lead = match &candidate.play {
-                    movegen::Play::Place { score, .. } if !candidate.challenged_off => {
-                        score.raw() as f64
-                    }
-                    _ => 0.0,
-                };
-                for (i, (ply, played)) in (candidate.plies.iter_mut())
-                    .zip(&self.played[at..at + num_plies])
-                    .enumerate()
-                {
-                    let score = simmer::spread_points(played.score);
-                    ply.score.update(score);
-                    ply.bingo
-                        .update(if played.tiles == rack_size { 1.0 } else { 0.0 });
-                    if ply_player(turn, num_players, i) == turn {
-                        lead += played.score as f64;
-                    } else {
-                        lead -= played.score as f64;
-                    }
-                    ply.lead.update(lead / equity::SCALE as f64);
-                }
+                candidate.take_rolled(
+                    (rack_size, turn, num_players),
+                    (objective, equity, win, points, leaves),
+                    &self.played[at..at + num_plies],
+                );
                 at += num_plies;
             }
             self.iterations = iteration;
