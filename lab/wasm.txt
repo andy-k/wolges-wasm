@@ -1112,7 +1112,13 @@ game's end. With tiles in the bag, the search weighs every way the tiles unseen
 may lie between the opponent's rack and the bag, with any tiles known to be on
 that rack (known, below) always on it. The request:
 
-  rack: rack, required, 1 to 7 tiles, and 7 when the bag holds a tile.
+  rack: rack, required, 1 to 7 tiles, and 7 when the bag holds a tile unless
+    mover_unknown is more than 0.
+  mover_unknown: whole number, required. How many tiles the player to move
+    holds more than rack, which no one knows: of the tiles unseen less the
+    opponent's rack, the bag holds all but these, and they are dealt as the
+    opponent's tiles are, along with the first move's draw. 0 for a full rack,
+    as before this field; not read with an empty bag.
   board: board, required.
   lexicon, rules: strings, required.
   scores: array of 2 whole numbers, required. Each player's score, in
@@ -1178,7 +1184,7 @@ that rack (known, below) always on it. The request:
     exchanges included; null for none.
 
 endgame_new refuses an empty rack, a rack that is not full while the bag holds
-a tile, a position whose opponent holds no tiles, model null or not one of its
+a tile and mover_unknown is 0, a position whose opponent holds no tiles, model null or not one of its
 five values while the bag holds a tile, exchanges null where it must not be
 (below), and known tiles that are more than a rack holds or
 not all among the tiles unseen. Under a cap, an endgame with tiles in

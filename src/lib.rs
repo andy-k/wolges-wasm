@@ -6570,6 +6570,10 @@ struct EndgameNewRequest {
     model: Option<String>,
     #[serde(deserialize_with = "nullable")]
     exchanges: Option<[i16; 2]>,
+    // with a tile in the bag, how many tiles the mover holds more than rack,
+    // which no one knows, taken off the tiles the mover cannot see as the
+    // opponent's are (0: the rack is full)
+    mover_unknown: usize,
     // an endgame whose table this one takes, and its graph when this board
     // holds every tile of its board, the bag empty or not in either
     #[serde(deserialize_with = "nullable")]
@@ -7994,7 +7998,7 @@ fn do_endgame_new(
     }
     let bag = num_unseen.saturating_sub(rack_size);
     let in_bag = bag != 0;
-    if in_bag && req.rack.len() != rack_size {
+    if in_bag && req.rack.len() != rack_size && req.mover_unknown == 0 {
         return Err("endgame: with a tile in the bag the rack must be full".into());
     }
     // with two tiles or more in the bag, what each player knows and the
@@ -8107,7 +8111,7 @@ fn do_endgame_new(
                     part: req.part.map_or((0, 1), |[k, n]| (k, n)),
                     estimates: req.estimates,
                     cuts: req.cuts != Some(false),
-                    mover_unknown: 0,
+                    mover_unknown: req.mover_unknown,
                     roots: match root_moves.take() {
                         Some(root_moves) => endgame::PegBagRoots::Only(root_moves),
                         None => endgame::PegBagRoots::Every,
@@ -9311,7 +9315,7 @@ mod tests {
                 "shortlist": null, "root_ids": null, "known": [], "max_memory_mb": null,
                 "root_moves": null, "reserve_mb": null, "pruned": false, "model": null,
                 "exchanges": null, "warm_from": null, "part": null, "estimates": false,
-                "cuts": null,
+                "cuts": null, "mover_unknown": 0,
             }),
             given,
         )
