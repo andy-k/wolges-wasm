@@ -729,6 +729,12 @@ candidates when made: sim_add gives it some, and sim_step runs it. The request
 of sim_new:
 
   rack: rack, required, 7 tiles at most. The rack of the player to move.
+  rack_whole: true or false, required. With true, the rack is all the player to
+    move holds, a short one staying short, as before this field. With false, a
+    rack short of 7 tiles is what is known of the player's rack while tiles are
+    unseen, and the rest of it is dealt on each iteration from the tiles
+    unseen, where the opponent is dealt from, as the plays are still of the
+    rack given. A full rack is the same either way.
   board: board, required.
   lexicon, leave, rules: strings, required.
   scores: array of whole numbers, required. Each player's score, in points,

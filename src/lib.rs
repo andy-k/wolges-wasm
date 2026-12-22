@@ -1906,6 +1906,10 @@ struct SimNewRequest {
     #[serde(deserialize_with = "nullable")]
     shortlist: Option<u32>,
     rack: Vec<u8>,
+    // the rack is all the mover holds; false, a rack short of a full one is
+    // what is known of it while the tiles unseen allow, the rest of it drawn
+    // from them on each iteration
+    rack_whole: bool,
     #[serde(rename = "board")]
     board_tiles: Vec<Vec<i8>>,
     lexicon: String,
@@ -3239,6 +3243,18 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
         }
     }
 
+    // a mover known to hold the rack given, short of a full rack while the
+    // tiles unseen allow, holds it, the rest of it drawn on each iteration; its
+    // plays are still of the rack given
+    let short = !req.rack_whole && req.rack.len() < rack_size && left > 0;
+    if short {
+        game_state
+            .bag
+            .replenish(&mut game_state.players[turn].rack, rack_size, turn);
+    }
+    let mover_held =
+        short.then(|| simmer::KeptLeaves::listed(turn as u8, &[(req.rack.clone(), 1.0)]));
+
     let memory = sim_memory(req.max_memory_mb)?;
     let blanks_on_board = (game_state.board_tiles.iter())
         .filter(|&&tile| tile & 0x80 != 0)
@@ -3277,11 +3293,14 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
     let mut simmer =
         simmer::Simmer::with_generator(&game_config, game_config.own_generator()?, policy)
             .map_err(wolges_err)?;
-    let packed = inferred.map(|inferred| simmer::KeptLeaves {
+    let packed = (inferred.map(|inferred| simmer::KeptLeaves {
         player: opponent as u8,
         leaves: inferred.leaves,
         racks: inferred.racks,
-    });
+    }))
+    .into_iter()
+    .chain(mover_held.iter().cloned())
+    .collect::<Vec<_>>();
     simmer
         .prepare(
             &game_config,
@@ -3290,7 +3309,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
                 num_sim_plies: req.plies.unwrap_or(usize::MAX),
                 report_win_prob: true,
                 kept_leaves: &known,
-                packed: packed.as_slice(),
+                packed: &packed,
                 opponents_pass: req.opponents_pass,
             },
         )
@@ -3312,7 +3331,7 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
                 num_sim_plies: req.plies.unwrap_or(usize::MAX),
                 report_win_prob: true,
                 kept_leaves: &[],
-                packed: &[],
+                packed: mover_held.as_slice(),
                 opponents_pass: req.opponents_pass,
             },
         )
@@ -3361,6 +3380,11 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
             generator: game_config.own_generator()?,
         })
     };
+    if short {
+        let mover = &mut game_state.players[turn].rack;
+        game_state.bag.return_tiles(&mover[req.rack.len()..]);
+        mover.truncate(req.rack.len());
+    }
     let sim = Sim {
         shortlist,
         game_config,
@@ -9247,6 +9271,7 @@ mod tests {
                 "max_memory_mb": null, "pruned": false, "positional": null,
                 "endgame_search": null, "emptying_search": null, "exact_emptying": false,
                 "opponent_unknown": [], "compare_random": false, "stratified": true,
+                "rack_whole": true,
             }),
             given,
         )
