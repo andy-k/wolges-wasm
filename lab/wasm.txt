@@ -1383,8 +1383,8 @@ answers. The answer:
   stopped: what stopped the line before the game's end: "time" when its ms
     ran out, "memory" when max_memory_mb stopped it or refused it room; null
     when the line reached the game's end. When stopped, line, scores, and
-    outcome are null. Asked again with the same play and order before the next
-    step, it goes on from where it stopped.
+    outcome are null. Asked again with the same play and order, it goes on
+    from where it stopped, whatever steps came between.
 
 endgame_line refuses an endgame with an empty bag and a play that does not
 fit.
