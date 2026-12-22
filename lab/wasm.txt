@@ -874,10 +874,14 @@ both lost.
 
 The answer:
 
-  {"iterations":40,"stepped":40,"noise_z":null,"candidates":[...]}
+  {"iterations":40,"stepped":40,"stopped":"iterations","noise_z":null,
+   "candidates":[...]}
 
   iterations: the sim's iterations in all.
   stepped: the iterations this step ran.
+  stopped: what ended the step, the first that holds of: "iterations", the
+    count was run (also a count of 0); "memory", the sim has run out of memory;
+    "none running", no candidate is running; and else "time", the time was up.
   noise_z: null without compare_random, and where prune_z is null. With both,
     prune_z split over the candidates both arms rolled out, as sim_compare
     splits it over the candidates it compares.

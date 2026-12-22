@@ -2407,7 +2407,7 @@ impl Sim {
         pruning: Option<Pruning>,
         mut out_of_time: impl FnMut() -> bool,
         until: Option<(endgame::Clock, std::time::Duration)>,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, SimStop), String> {
         let rack_size = self.game_config.rack_size();
         let turn = usize::from(self.game_state.turn);
         let num_players = usize::from(self.game_config.num_players());
@@ -2463,7 +2463,7 @@ impl Sim {
                             continue;
                         }
                         if rolled_any && out_of_time() {
-                            return Ok(stepped);
+                            return Ok((stepped, SimStop::Time));
                         }
                         rolled_any = true;
                         let play = &candidate.play;
@@ -2489,7 +2489,7 @@ impl Sim {
                             .map_err(wolges_err)?;
                         // the same candidate's valuation goes on next step
                         if simmer.paused() {
-                            return Ok(stepped);
+                            return Ok((stepped, SimStop::Time));
                         }
                     }
                 }
@@ -2535,7 +2535,7 @@ impl Sim {
                 }
                 if rolled_any && out_of_time() {
                     self.midway = Some(SimMidway::Rollouts);
-                    return Ok(stepped);
+                    return Ok((stepped, SimStop::Time));
                 }
                 rolled_any = true;
                 let Some((objective, spread, win, points, leaves)) = rollout(
@@ -2548,7 +2548,7 @@ impl Sim {
                 )?
                 else {
                     self.midway = Some(SimMidway::Rollouts);
-                    return Ok(stepped);
+                    return Ok((stepped, SimStop::Time));
                 };
                 let played = self.simmer.plies_played();
                 let num_plies = self.plies.map_or(played.len(), |p| played.len().min(p));
@@ -2599,7 +2599,7 @@ impl Sim {
                     }
                     if rolled_any && out_of_time() {
                         self.midway = Some(SimMidway::Random);
-                        return Ok(stepped);
+                        return Ok((stepped, SimStop::Time));
                     }
                     rolled_any = true;
                     let Some((_, spread, win, _, _)) = rollout(
@@ -2612,7 +2612,7 @@ impl Sim {
                     )?
                     else {
                         self.midway = Some(SimMidway::Random);
-                        return Ok(stepped);
+                        return Ok((stepped, SimStop::Time));
                     };
                     if arm.simmer.out_of_memory() {
                         refused = true;
@@ -2694,12 +2694,21 @@ impl Sim {
                 prune_behind(&mut self.candidates, pruning.z, pruning.decided);
             }
         }
-        Ok(stepped)
+        let stop = if stepped >= max {
+            SimStop::Iterations
+        } else if self.out_of_memory {
+            SimStop::Memory
+        } else if self.candidates.iter().all(|c| c.state != SimState::Running) {
+            SimStop::NoneRunning
+        } else {
+            SimStop::Time
+        };
+        Ok((stepped, stop))
     }
 
     fn report(
         &self,
-        stepped: u64,
+        (stepped, stop): (u64, SimStop),
         (against, prune_z): (Option<usize>, Option<f64>),
         compact: bool,
     ) -> SimReport<'_> {
@@ -2731,6 +2740,7 @@ impl Sim {
             iterations: self.iterations,
             out_of_memory: self.out_of_memory,
             stepped,
+            stopped: stop.name(),
             noise_z,
             candidates: SimCandidatesJson {
                 candidates: &self.candidates,
@@ -3075,13 +3085,34 @@ struct SimChangeFromRandom {
     beyond: bool,
 }
 
-// sim_step's answer: the sim's iterations in all and in this step, the step's
-// prune_z split over the candidates with a change from the random arm (none
+// what stopped a sim's step: its iterations were all done, its time was up,
+// the sim ran out of memory, or no candidate was left running
+enum SimStop {
+    Iterations,
+    Time,
+    Memory,
+    NoneRunning,
+}
+
+impl SimStop {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Iterations => "iterations",
+            Self::Time => "time",
+            Self::Memory => "memory",
+            Self::NoneRunning => "none running",
+        }
+    }
+}
+
+// sim_step's answer: the sim's iterations in all and in this step, what
+// stopped the step, the step's prune_z split over the candidates with a change from the random arm (none
 // without one), and its candidates in the order they joined
 #[derive(serde::Serialize)]
 struct SimReport<'a> {
     iterations: u64,
     stepped: u64,
+    stopped: &'static str,
     noise_z: Option<f64>,
     candidates: SimCandidatesJson<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -6333,7 +6364,8 @@ fn do_sim_set(handle: u32, req_str: &str) -> Result<String, String> {
             )
             .map_err(wolges_err)?;
     }
-    serde_json::to_string(&sim.report(0, (None, None), false)).map_err(err_to_str)
+    serde_json::to_string(&sim.report((0, SimStop::Iterations), (None, None), false))
+        .map_err(err_to_str)
 }
 
 fn do_sim_free(handle: u32) -> Result<(), String> {
@@ -15738,7 +15770,7 @@ mod tests {
         let stepped = step(sim, r#"{"iterations":4,"prune":false}"#);
         assert_eq!(
             keys_of(&stepped),
-            ["candidates", "iterations", "noise_z", "stepped"]
+            ["candidates", "iterations", "noise_z", "stepped", "stopped"]
         );
         let candidate = &stepped["candidates"][0];
         assert_eq!(
