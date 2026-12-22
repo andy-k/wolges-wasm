@@ -1226,6 +1226,9 @@ it stands. The request:
     draws is refused ("draws_of: shortlist move 9 has no draws").
   draws_range: [from, to] or null, required; not null only with draws_of. The
     draws from place from to before place to; null for them all.
+  drawn_range: [from, to] or null, required; not null only with draws_of. In
+    each of those draws, the drawn rows from place from to before place to,
+    a place past the last read as the last; null for them all.
   candidates_range: [from, to] or null, required. Give only the candidates from
     place from to before place to, and candidates_total; a place past the last
     reads as the last; null for them all.
@@ -1244,7 +1247,8 @@ bag, the solve that ms runs keeps its own order, and priority orders the moves
 of first_moves_ms, as in
 
   {"ms":0,"first_moves_ms":200,"priority":[{"action":"exchange","tiles":[]}],
-   "draws_of":null,"draws_range":null,"candidates_range":null,"brief":false}
+   "draws_of":null,"draws_range":null,"drawn_range":null,
+   "candidates_range":null,"brief":false}
 
 From a step that gives an empty bag's endgame a priority on, the endgame keeps
 its first-move values from step to step: each later first_moves_ms adds its
@@ -1328,6 +1332,8 @@ Each candidate:
     for each draw the play makes there.
   draws_total: with draws, how many ways there are in all; draws_range pages
     them.
+  drawn_total: in each of draws, how many draws the play makes there in all,
+    whether drawn lists them or not; drawn_range pages them.
   exact: true when its value is exact.
   cut: given only as true, for a move cuts stopped valuing: win is then the
     most it can win, and value is null.
@@ -1342,7 +1348,7 @@ at the same depth; with tiles in the bag, always, as the search goes on from
 where it stopped. The depth never falls.
 
 endgame_step refuses first_moves_ms with tiles in the bag, draws_of naming no
-candidate, and draws_range without draws_of. A priority play whose word holds
+candidate, and draws_range or drawn_range without draws_of. A priority play whose word holds
 -128 or whose score is past 2147483 points either way is refused, as for
 root_moves. Of these, only draws_of naming no candidate is refused after the
 step's solve, which stands; the others are refused before it, the endgame

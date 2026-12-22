@@ -6556,6 +6556,10 @@ struct EndgameStepRequest {
     // with draws_of, its rows from the first given to before the second
     #[serde(deserialize_with = "nullable")]
     draws_range: Option<[usize; 2]>,
+    // with draws_of, each row's drawn from the first given to before the
+    // second
+    #[serde(deserialize_with = "nullable")]
+    drawn_range: Option<[usize; 2]>,
     #[serde(deserialize_with = "nullable")]
     candidates_range: Option<[usize; 2]>,
     brief: bool,
@@ -6672,6 +6676,10 @@ struct EndgameBagDraw {
     win: f64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     drawn: Vec<EndgameBagDraw>,
+    // of a set under draws_of: how many draws its whole drawn holds
+    // (drawn_range pages them)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawn_total: Option<usize>,
 }
 
 // a play the search valued: the share of the deals it wins (a tie counted
@@ -6778,22 +6786,34 @@ fn exact_count_of_valued<S: serde::Serializer>(
 
 // a move's splits with two or more in the bag, as the page reads them, each
 // with the draws the move makes there where the model has them
-fn bag_draws(rows: endgame::PegBagRows, lead: f64) -> Vec<EndgameBagDraw> {
+fn bag_draws(
+    rows: endgame::PegBagRows,
+    lead: f64,
+    drawn_range: Option<[usize; 2]>,
+) -> Vec<EndgameBagDraw> {
     (rows.hypotheses.into_iter().zip(rows.wins).zip(rows.draws))
-        .map(|(((tiles, count, margin), win), draws)| EndgameBagDraw {
-            tiles,
-            count,
-            value: points(margin) - lead,
-            win,
-            drawn: (draws.into_iter())
-                .map(|draw| EndgameBagDraw {
-                    tiles: draw.tiles,
-                    count: draw.ways,
-                    value: points(draw.margin) - lead,
-                    win: draw.win,
-                    drawn: Vec::new(),
-                })
-                .collect(),
+        .map(|(((tiles, count, margin), win), draws)| {
+            let total = draws.len();
+            let [from, to] = drawn_range.unwrap_or([0, total]).map(|at| at.min(total));
+            EndgameBagDraw {
+                tiles,
+                count,
+                value: points(margin) - lead,
+                win,
+                drawn: (draws.into_iter())
+                    .skip(from)
+                    .take(to.saturating_sub(from))
+                    .map(|draw| EndgameBagDraw {
+                        tiles: draw.tiles,
+                        count: draw.ways,
+                        value: points(draw.margin) - lead,
+                        win: draw.win,
+                        drawn: Vec::new(),
+                        drawn_total: None,
+                    })
+                    .collect(),
+                drawn_total: Some(total),
+            }
         })
         .collect()
 }
@@ -8350,6 +8370,9 @@ fn do_endgame_step(
     if req.draws_of.is_none() && req.draws_range.is_some() {
         return Err("draws_range: it pages draws_of's rows, so give draws_of".into());
     }
+    if req.draws_of.is_none() && req.drawn_range.is_some() {
+        return Err("drawn_range: it pages draws_of's drawn rows, so give draws_of".into());
+    }
     let draws_of = (req.draws_of)
         .map(|draws_of| endgame.draws_named(draws_of))
         .transpose()?;
@@ -8440,7 +8463,7 @@ fn do_endgame_step(
         }
         Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
     };
-    let draws = bag_draws(rows, lead);
+    let draws = bag_draws(rows, lead, req.drawn_range);
     if let Some(range) = req.candidates_range {
         return endgame.answer_page(range, Some((i, draws, total)));
     }
@@ -9241,7 +9264,8 @@ mod tests {
         sent(
             serde_json::json!({
                 "ms": null, "priority": null, "first_moves_ms": null, "draws_of": null,
-                "draws_range": null, "candidates_range": null, "brief": false,
+                "draws_range": null, "drawn_range": null, "candidates_range": null,
+                "brief": false,
             }),
             given,
         )
