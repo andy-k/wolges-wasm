@@ -551,6 +551,28 @@ infer keeps the tables it makes for the last rules and leave table it was asked
 about, until it is asked about others or that leave table is loaded again or
 evicted.
 
+infer_pair(handle, request) answers what an inference says of two tiles
+together, as an entry of the answer's tiles says it of one. The request:
+
+  tiles: array of 2 tiles, required, the blank 0. The same tile twice gives the
+    chance of one or more of it.
+  unseen: array of whole numbers or null, required. How many of each tile are
+    unseen after the move, in tile order, as infer counted them; null for the
+    inference's own.
+  rack: whole number or null, required. How many tiles the opponent's rack
+    holds; null for the inference's own.
+
+The answer is {"held":0.2,"prior":0.16}. held is the chance that the
+opponent's rack, after the move and its draw, holds one or more of each of the
+tiles: for an inference that holds racks, the share of the racks' weight on
+racks that hold both; otherwise each leave taken by its weight and the rest of
+the rack dealt from the tiles unseen less that leave. prior is the same chance
+with the whole rack dealt from the tiles unseen. Each call reads every leave
+the inference holds. An inference imported without racks holds no tiles unseen
+of its own: with unseen or rack null the call is refused ("infer_pair: this
+inference was imported without its tiles unseen"). A tile outside the tiles
+unseen is refused ("tile: outside the tiles unseen").
+
 infer_free(handle) frees an inference and answers undefined. A sim given the
 inference keeps its leaves and racks.
 

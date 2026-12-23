@@ -1420,6 +1420,10 @@ fn infer_tiles<'a>(
 struct Inferred {
     leaves: std::sync::Arc<infer::PackedLeaves>,
     racks: Option<std::sync::Arc<infer::ExchangeRacks>>,
+    // the tiles unseen after the move (a count each tile) and the tiles the
+    // opponent's rack holds, as infer read them; none for an inference
+    // imported without racks
+    read_for: Option<(Vec<u8>, usize)>,
 }
 
 // infer_tiles after an exchange: held, the chance the racks its mover may hold
@@ -1677,6 +1681,7 @@ fn do_infer(req_str: &str) -> Result<String, String> {
         Inferred {
             leaves: std::sync::Arc::new(leaves),
             racks,
+            read_for: Some((unseen, rack)),
         },
     );
     drop(inferences);
@@ -1717,7 +1722,7 @@ pub fn infer_export(handle: u32) -> Result<Vec<u8>, JsValue> {
 }
 
 fn do_infer_export(handle: u32) -> Result<Vec<u8>, String> {
-    let Inferred { leaves, racks } = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
+    let Inferred { leaves, racks, .. } = (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
         .cloned()
         .ok_or_else(|| no_inference(handle))?;
     let count = leaves.len();
@@ -1836,14 +1841,66 @@ fn do_infer_import(bytes: &[u8]) -> Result<u32, String> {
     }
     let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
     inferences.made = handle;
+    let read_for = (racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
     inferences.live.insert(
         handle,
         Inferred {
             leaves: std::sync::Arc::new(leaves),
             racks,
+            read_for,
         },
     );
     Ok(handle)
+}
+
+// infer_pair: two tiles (the blank is 0, the same tile twice is the chance of
+// one or more of it); the tiles unseen after the move (a count each tile) and
+// the tiles the opponent's rack holds, each null for what infer read them as
+#[derive(serde::Deserialize)]
+struct InferPairRequest {
+    tiles: [u8; 2],
+    #[serde(deserialize_with = "nullable")]
+    unseen: Option<Vec<u8>>,
+    #[serde(deserialize_with = "nullable")]
+    rack: Option<usize>,
+}
+
+// what an inference says of two tiles together: the chance the opponent's
+// rack holds one or more of each (held), and the chance with the whole rack
+// dealt from the tiles unseen (prior), as InferTile says it of one
+#[wasm_bindgen]
+pub fn infer_pair(handle: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_infer_pair(handle, &req_str)?)
+}
+
+// an inference's own, by its handle: what it was made for, and the leaves and
+// racks as the wolges inference holds them
+fn inference_of(handle: u32) -> Result<Inferred, String> {
+    (INFERENCES.lock().map_err(err_to_str)?.live.get(&handle))
+        .cloned()
+        .ok_or_else(|| no_inference(handle))
+}
+
+fn do_infer_pair(handle: u32, req_str: &str) -> Result<String, String> {
+    let req = serde_json::from_str::<InferPairRequest>(req_str).map_err(err_to_str)?;
+    let inference = inference_of(handle)?;
+    let missing = || "infer_pair: this inference was imported without its tiles unseen";
+    let unseen = match req.unseen {
+        Some(unseen) => unseen,
+        None => (inference.read_for.as_ref().ok_or_else(missing))?.0.clone(),
+    };
+    let rack = match req.rack {
+        Some(rack) => rack,
+        None => (inference.read_for.as_ref().ok_or_else(missing))?.1,
+    };
+    let (a, b) = (req.tiles[0] as usize, req.tiles[1] as usize);
+    let (held, prior) = inferred::Inferred {
+        leaves: inference.leaves,
+        racks: inference.racks,
+    }
+    .pair_chance(&unseen, rack, (a, b), &mut Vec::new())
+    .map_err(wolges_err)?;
+    serde_json::to_string(&InferTile { held, prior }).map_err(err_to_str)
 }
 
 // prune_pays: rules, a board as endgame_new takes one, and how many searches
@@ -3825,6 +3882,7 @@ fn opponent_leaves(
         return Ok(OpponentLeaves::Inferred(Inferred {
             leaves: inferred.leaves,
             racks: Some(std::sync::Arc::new(held)),
+            read_for: inferred.read_for,
         }));
     }
     let mut left = Vec::new();
