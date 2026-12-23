@@ -1384,7 +1384,9 @@ answers. The answer:
     ran out, "memory" when max_memory_mb stopped it or refused it room; null
     when the line reached the game's end. When stopped, line, scores, and
     outcome are null. Asked again with the same play and order, it goes on
-    from where it stopped, whatever steps came between.
+    from where it stopped, whatever steps came between. A slice
+    keeps what it finished: one shorter than the search's smallest step (a
+    node's first endgame solve) finishes none, so give each slice a frame.
 
 endgame_line refuses an endgame with an empty bag and a play that does not
 fit.
