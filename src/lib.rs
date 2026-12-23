@@ -2722,6 +2722,229 @@ impl Sim {
         Ok((stepped, stop))
     }
 
+    // the candidate at `at` rolled out on the iterations the sim ran that it
+    // did not (those before it joined, and those it sat out), each on the draws
+    // step gives that iteration, so that its rollouts are those of a candidate
+    // in the sim from the first: they begin at iteration 1, lined up with every
+    // other candidate's. At most max of them, while out_of_time says no: how
+    // many it rolled, how many are left, and what stopped it, none where none
+    // are left. An iteration left midway is let go
+    fn top_up(
+        &mut self,
+        at: usize,
+        max: u64,
+        mut out_of_time: impl FnMut() -> bool,
+    ) -> Result<(u64, u64, Option<SimStop>), String> {
+        self.drop_midway();
+        let memory = self.memory.clone();
+        let end = self.iterations;
+        let rack_size = self.game_config.rack_size();
+        let turn = usize::from(self.game_state.turn);
+        let num_players = usize::from(self.game_config.num_players());
+        let with_random = self.random.is_some();
+        let candidate = &mut self.candidates[at];
+        let shift = (candidate.first_iter - 1) as usize;
+        let want = (candidate.wins.len() + shift).max(end as usize);
+        let all = [
+            (&mut candidate.wins, true),
+            (&mut candidate.equities, true),
+            (&mut candidate.random_wins, with_random),
+            (&mut candidate.random_equities, with_random),
+        ];
+        let room = |list: &mut Vec<f64>| {
+            let more = want.saturating_sub(list.len());
+            if memory.is_some() {
+                endgame::room_in(memory.as_ref(), list, more).is_ok()
+            } else {
+                list.try_reserve(more).is_ok()
+            }
+        };
+        let (mut lists, mut room_for) = (Vec::new(), true);
+        for (list, used) in all {
+            if used {
+                room_for &= room(list);
+                lists.push(list);
+            }
+        }
+        if !room_for {
+            self.out_of_memory = true;
+            return Ok((0, self.missing(at), Some(SimStop::Memory)));
+        }
+        for list in lists {
+            list.resize(want, f64::NAN);
+            list.rotate_right(shift);
+        }
+        candidate.first_iter = 1;
+        self.simmer.begin_within(memory.clone(), None);
+        self.simmer.search_until(None);
+        if let Some(arm) = &mut self.random {
+            arm.simmer.search_until(None);
+        }
+        let graphs = &movegen::Vocab::bare(&self.kwg.kwg);
+        // a candidate emptying the bag, valued over every rack the opponent
+        // can hold, once, as step values it
+        if self.simmer.exact_emptying() && !self.candidates[at].challenged_off {
+            let arms = std::iter::once((&mut self.simmer, &self.pristine))
+                .chain((self.random.as_mut()).map(|arm| (&mut arm.simmer, &arm.pristine)));
+            for (simmer, pristine) in arms {
+                let play = &self.candidates[at].play;
+                if !simmer::may_empty(pristine, play) || simmer.exact_row(play).is_some() {
+                    continue;
+                }
+                let (game_config, klv) = (&self.game_config, &self.klv.klv);
+                let theirs = &mut self.theirs;
+                simmer
+                    .value_every_deal(game_config, pristine, play, |simmer| {
+                        let rolled = rollout(
+                            simmer,
+                            game_config,
+                            (graphs, theirs.as_mut()),
+                            klv,
+                            play,
+                            false,
+                        )?;
+                        Ok(
+                            rolled.map_or((0.0, 0, 0.0), |(objective, spread, win, _, _)| {
+                                (objective, spread, win)
+                            }),
+                        )
+                    })
+                    .map_err(wolges_err)?;
+            }
+        }
+        let (mut rolled, mut stop) = (0, None);
+        for idx in 0..end as usize {
+            if !self.candidates[at].wins[idx].is_nan() {
+                continue;
+            }
+            if rolled >= max {
+                stop = Some(SimStop::Iterations);
+                break;
+            }
+            if out_of_time() {
+                stop = Some(SimStop::Time);
+                break;
+            }
+            let iteration = idx as u64 + 1;
+            let sim_iter = (self.part + 1).wrapping_add(self.parts.wrapping_mul(iteration - 1));
+            let stratum = (self.stratified).then(|| move_picker::stratum_at(self.seed, sim_iter));
+            self.simmer.restore_prepared(&self.pristine);
+            self.simmer.reseed(iteration_seed(self.seed, sim_iter));
+            self.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
+            let candidate = &mut self.candidates[at];
+            let exact = if candidate.challenged_off {
+                None
+            } else {
+                self.simmer.exact_row(&candidate.play).flatten()
+            };
+            let (objective, equity, win, points, leaves, num_plies) = match exact {
+                Some(row) => (
+                    row.objective,
+                    row.equity,
+                    row.win_rate,
+                    row.points,
+                    row.leaves,
+                    0,
+                ),
+                None => {
+                    let Some((objective, spread, win, points, leaves)) = rollout(
+                        &mut self.simmer,
+                        &self.game_config,
+                        (graphs, self.theirs.as_mut()),
+                        &self.klv.klv,
+                        &candidate.play,
+                        candidate.challenged_off,
+                    )?
+                    else {
+                        return Err("a rollout stopped with no time to stop it".into());
+                    };
+                    let played = self.simmer.plies_played();
+                    let num_plies = self.plies.map_or(played.len(), |p| played.len().min(p));
+                    (
+                        objective,
+                        simmer::spread_points(spread),
+                        win,
+                        simmer::spread_points(points),
+                        simmer::spread_points(leaves),
+                        num_plies,
+                    )
+                }
+            };
+            let more = num_plies.saturating_sub(candidate.plies.len());
+            let refused = self.simmer.out_of_memory()
+                || endgame::room_in(memory.as_ref(), &mut candidate.plies, more).is_err();
+            if refused {
+                self.out_of_memory = true;
+                stop = Some(SimStop::Memory);
+                break;
+            }
+            if let Some(arm) = &mut self.random {
+                arm.simmer.begin_within(memory.clone(), None);
+                arm.simmer.restore_prepared(&arm.pristine);
+                arm.simmer.reseed(iteration_seed(self.seed, sim_iter));
+                arm.simmer.prepare_iteration(stratum).map_err(wolges_err)?;
+                let exact = if candidate.challenged_off {
+                    None
+                } else {
+                    arm.simmer.exact_row(&candidate.play).flatten()
+                };
+                let (win, equity) = match exact {
+                    Some(row) => (row.win_rate, row.equity),
+                    None => {
+                        let Some((_, spread, win, _, _)) = rollout(
+                            &mut arm.simmer,
+                            &self.game_config,
+                            (graphs, self.theirs.as_mut()),
+                            &self.klv.klv,
+                            &candidate.play,
+                            candidate.challenged_off,
+                        )?
+                        else {
+                            return Err("a rollout stopped with no time to stop it".into());
+                        };
+                        (win, simmer::spread_points(spread))
+                    }
+                };
+                if arm.simmer.out_of_memory() {
+                    self.out_of_memory = true;
+                    stop = Some(SimStop::Memory);
+                    break;
+                }
+                candidate.random_wins[idx] = win;
+                candidate.random_equities[idx] = equity;
+            }
+            candidate.wins[idx] = win;
+            candidate.equities[idx] = equity;
+            let played = &self.simmer.plies_played()[..num_plies];
+            candidate.take_rolled(
+                (rack_size, turn, num_players),
+                (objective, equity, win, points, leaves),
+                played,
+            );
+            rolled += 1;
+        }
+        // the chance to win and equity statistics, taken again in iteration
+        // order as a candidate in the sim from the first has them
+        let candidate = &mut self.candidates[at];
+        candidate.win = stats::Stats::new();
+        candidate.equity = stats::Stats::new();
+        for (&win, &equity) in candidate.wins.iter().zip(&candidate.equities) {
+            if !win.is_nan() {
+                candidate.win.update(win);
+                candidate.equity.update(equity);
+            }
+        }
+        Ok((rolled, self.missing(at), stop))
+    }
+
+    // how many of the sim's iterations the candidate at `at` was not rolled
+    // out on
+    fn missing(&self, at: usize) -> u64 {
+        let candidate = &self.candidates[at];
+        let held = (candidate.wins.iter()).filter(|win| !win.is_nan()).count();
+        self.iterations.saturating_sub(held as u64)
+    }
+
     fn report(
         &self,
         (stepped, stop): (u64, SimStop),
@@ -5839,6 +6062,71 @@ fn do_sim_step(
         &sim.report(stepped, (against, req.prune_z), req.compact),
     )?
     .ok_or_else(|| OUT_OF_MEMORY.into())
+}
+
+// sim_top_up: the candidate to roll out on the iterations it missed, by its
+// play or by its id (one, the other null), at most this many iterations (null:
+// every one it missed), for at most this many milliseconds (null: no time
+// limit)
+#[derive(serde::Deserialize)]
+struct SimTopUpRequest {
+    #[serde(deserialize_with = "nullable")]
+    play: Option<SimPlay>,
+    #[serde(deserialize_with = "nullable")]
+    id: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    iterations: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+}
+
+// sim_top_up's answer: how many iterations it rolled the candidate out on, how
+// many it was still not rolled out on, and what stopped it short ("iterations",
+// "time", or "memory"; null where none is left)
+#[derive(serde::Serialize)]
+struct SimToppedUp {
+    rolled: u64,
+    left: u64,
+    stopped: Option<&'static str>,
+}
+
+// a candidate rolled out on the iterations it missed, as SimToppedUp says
+#[wasm_bindgen]
+pub fn sim_top_up(sim: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_sim_top_up(sim, &req_str, step_clock)?)
+}
+
+fn do_sim_top_up(handle: u32, req_str: &str, now: impl Fn() -> f64) -> Result<String, String> {
+    let req = serde_json::from_str::<SimTopUpRequest>(req_str).map_err(err_to_str)?;
+    let deadline = match req.ms {
+        Some(ms) if ms >= 0.0 && ms.is_finite() => Some(now() + ms),
+        Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+        None => None,
+    };
+    let mut sims = SIMS.lock().map_err(err_to_str)?;
+    let sim = sims.live.get_mut(&handle).ok_or_else(|| no_sim(handle))?;
+    let at = match (&req.play, req.id) {
+        (Some(_), Some(_)) => return Err("give play or id, not both".into()),
+        (Some(sim_play), None) => {
+            let held = sim.held(sim_play).map_err(|e| format!("play: {e}"))?;
+            (sim.candidates.iter())
+                .position(|c| held.is(c))
+                .ok_or("play: not in the sim")?
+        }
+        (None, Some(id)) => (sim.candidates.iter())
+            .position(|c| c.id == Some(id))
+            .ok_or("id: not in the sim")?,
+        (None, None) => return Err("give play or id".into()),
+    };
+    let (rolled, left, stop) = sim.top_up(at, req.iterations.unwrap_or(u64::MAX), || {
+        deadline.is_some_and(|deadline| now() >= deadline)
+    })?;
+    serde_json::to_string(&SimToppedUp {
+        rolled,
+        left,
+        stopped: stop.map(|stop| stop.name()),
+    })
+    .map_err(err_to_str)
 }
 
 const STANDING_ABSENT: u8 = 0;

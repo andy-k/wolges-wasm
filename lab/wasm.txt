@@ -1001,6 +1001,37 @@ challenged off nor given a bonus, and from then on it is known by its id. A
 play added by id has its static equity on the sim's position. Each throws
 out_of_memory where its answer or the sim's new candidates do not fit.
 
+sim_top_up(handle, request) rolls a candidate out on the iterations the sim ran
+that it did not: those before it joined, and those it sat out, paused or
+pruned. Each is rolled out on the draws that iteration has in every step, so
+that the candidate then holds a rollout of every iteration, as one in the sim
+from the first does, and its chances to win and equities line up with every
+other candidate's (a step's against then compares them on all the iterations).
+Its rollouts begin at iteration 1 from then on. Its state, and whether it is
+pinned, stay as they were; an iteration a step left midway is let go. The
+request:
+
+  play: sim play or null, required. The candidate, by its play.
+  id: whole number or null, required. The candidate, by its id, in place of
+    play and never with it; one of the two is given.
+  iterations: whole number or null, required. The most iterations to roll the
+    candidate out on in this call; null for every one it missed.
+  ms: number, 0 or more, or null, required. The most milliseconds to run, the
+    clock read before each iteration; null for no time.
+
+The answer:
+
+  {"rolled":23,"left":0,"stopped":null}
+
+  rolled: the iterations the candidate was rolled out on in this call.
+  left: the iterations it has still not been rolled out on.
+  stopped: "iterations", "time", or "memory", whichever ended the call with
+    some left; else null. Under the sim's cap, an iteration refused room is not
+    rolled out and the sim has run out of memory, as a step's.
+
+A play that is not a candidate, an id the sim lacks, both play and id, and
+neither are refused.
+
 sim_set(handle, request) changes a live sim's plies or what the opponent holds.
 The results so far stay, and the change counts from the next iteration on. The
 request:
