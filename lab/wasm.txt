@@ -573,6 +573,22 @@ of its own: with unseen or rack null the call is refused ("infer_pair: this
 inference was imported without its tiles unseen"). A tile outside the tiles
 unseen is refused ("tile: outside the tiles unseen").
 
+infer_leave(handle, request) answers the weight an inference gives the leave
+of some tiles, or why it gives none. The request:
+
+  tiles: array of tiles, required, in any order; [] for the leave of no tiles.
+  unseen: array of whole numbers or null, required. As infer_pair's; read for
+    the reason alone.
+
+The answer is {"weight":0.75,"reason":null} or {"weight":null,"reason":"wrong
+size"}. weight is the weight of the leave among the leaves the inference
+holds, which sum to 1, and reason is null with a weight. With none, reason is
+"cannot be made" where the tiles are not all among the tiles unseen, else
+"wrong size" where no leave the inference holds has so many tiles, else
+"weight 0": a leave that can be made, of a size the inference holds, and that
+it does not hold. An inference imported without racks is refused with unseen
+null, as infer_pair refuses it.
+
 infer_free(handle) frees an inference and answers undefined. A sim given the
 inference keeps its leaves and racks.
 

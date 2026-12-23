@@ -1903,6 +1903,52 @@ fn do_infer_pair(handle: u32, req_str: &str) -> Result<String, String> {
     serde_json::to_string(&InferTile { held, prior }).map_err(err_to_str)
 }
 
+// infer_leave: the tiles of a leave, in any order; the tiles unseen after the
+// move, null for what infer read them as
+#[derive(serde::Deserialize)]
+struct InferLeaveRequest {
+    tiles: Vec<u8>,
+    #[serde(deserialize_with = "nullable")]
+    unseen: Option<Vec<u8>>,
+}
+
+// an inference's weight of a leave: its weight, or null with the reason the
+// inference holds none ("cannot be made", "wrong size", or "weight 0")
+#[derive(serde::Serialize)]
+struct InferLeave {
+    weight: Option<f64>,
+    reason: Option<&'static str>,
+}
+
+#[wasm_bindgen]
+pub fn infer_leave(handle: u32, req_str: String) -> Result<String, JsValue> {
+    Ok(do_infer_leave(handle, &req_str)?)
+}
+
+fn do_infer_leave(handle: u32, req_str: &str) -> Result<String, String> {
+    let req = serde_json::from_str::<InferLeaveRequest>(req_str).map_err(err_to_str)?;
+    let inference = inference_of(handle)?;
+    let unseen = match req.unseen {
+        Some(unseen) => unseen,
+        None => (inference.read_for.as_ref())
+            .ok_or("infer_leave: this inference was imported without its tiles unseen")?
+            .0
+            .clone(),
+    };
+    let found = inferred::Inferred {
+        leaves: inference.leaves,
+        racks: inference.racks,
+    }
+    .find_leave(&req.tiles, &unseen, (&mut Vec::new(), &mut Vec::new()));
+    let (weight, reason) = match found {
+        inferred::LeaveFound::Weight(weight) => (Some(weight), None),
+        inferred::LeaveFound::CannotBeMade => (None, Some("cannot be made")),
+        inferred::LeaveFound::WrongSize => (None, Some("wrong size")),
+        inferred::LeaveFound::ZeroWeight => (None, Some("weight 0")),
+    };
+    serde_json::to_string(&InferLeave { weight, reason }).map_err(err_to_str)
+}
+
 // prune_pays: rules, a board as endgame_new takes one, and how many searches
 // the page will run on a graph pruned for it (1 or more)
 #[derive(serde::Deserialize)]
