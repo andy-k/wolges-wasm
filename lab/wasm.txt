@@ -919,13 +919,23 @@ both lost.
 The answer:
 
   {"iterations":40,"stepped":40,"stopped":"iterations","noise_z":null,
-   "candidates":[...]}
+   "progress":{"exact_candidates_done":0,"exact_candidates_total":0,
+   "exact_deals_done":0,"exact_deals_total":0,"rollouts_done":0,
+   "rollouts_total":3},"candidates":[...]}
 
   iterations: the sim's iterations in all.
   stepped: the iterations this step ran.
   stopped: what ended the step, the first that holds of: "iterations", the
     count was run (also a count of 0); "memory", the sim has run out of memory;
     "none running", no candidate is running; and else "time", the time was up.
+  progress: how far the step got, so that a step that finished no iteration
+    still shows it: exact_candidates_done of exact_candidates_total, the
+    running candidates that may empty the bag whose every deal is valued
+    (exact_emptying; 0 of 0 without it); exact_deals_done of exact_deals_total,
+    the deals valued of the candidate whose valuation the step stopped in (0 of
+    0 when none stopped); rollouts_done of rollouts_total, the rollouts done
+    of those the running candidates take in the iteration the step stopped
+    in (0 of the running candidates when no iteration is left midway).
   noise_z: null without compare_random, and where prune_z is null. With both,
     prune_z split over the candidates both arms rolled out, as sim_compare
     splits it over the candidates it compares.

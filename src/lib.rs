@@ -3078,12 +3078,35 @@ impl Sim {
                 .max()
                 .unwrap_or(0)
         });
+        let running = || (self.candidates.iter()).filter(|c| c.state == SimState::Running);
+        let exact_wanted = |c: &&SimCandidate| {
+            self.simmer.exact_emptying()
+                && !c.challenged_off
+                && simmer::may_empty(&self.pristine, &c.play)
+        };
+        let (exact_deals_done, exact_deals_total) = self.simmer.exact_progress().unwrap_or((0, 0));
+        let progress = SimProgress {
+            exact_candidates_done: running()
+                .filter(exact_wanted)
+                .filter(|c| self.simmer.exact_row(&c.play).is_some())
+                .count() as u64,
+            exact_candidates_total: running().filter(exact_wanted).count() as u64,
+            exact_deals_done: exact_deals_done as u64,
+            exact_deals_total: exact_deals_total as u64,
+            rollouts_done: match self.midway {
+                Some(SimMidway::Rollouts) => self.rows.len() as u64,
+                Some(SimMidway::Random) => running().count() as u64,
+                None => 0,
+            },
+            rollouts_total: running().count() as u64,
+        };
         SimReport {
             iterations: self.iterations,
             out_of_memory: self.out_of_memory,
             stepped,
             stopped: stop.name(),
             noise_z,
+            progress,
             candidates: SimCandidatesJson {
                 candidates: &self.candidates,
                 simmer: &self.simmer,
@@ -3456,9 +3479,24 @@ struct SimReport<'a> {
     stepped: u64,
     stopped: &'static str,
     noise_z: Option<f64>,
+    progress: SimProgress,
     candidates: SimCandidatesJson<'a>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     out_of_memory: bool,
+}
+
+// how far a step got where it finished no iteration: the candidates whose
+// every deal is valued of those that may empty the bag (exact_emptying), the
+// deals valued of the candidate in the middle of them, and the rollouts done of
+// those the running candidates take in the iteration the step stopped in
+#[derive(serde::Serialize)]
+struct SimProgress {
+    exact_candidates_done: u64,
+    exact_candidates_total: u64,
+    exact_deals_done: u64,
+    exact_deals_total: u64,
+    rollouts_done: u64,
+    rollouts_total: u64,
 }
 
 // a new sim's handle
@@ -16203,7 +16241,14 @@ mod tests {
         let stepped = step(sim, r#"{"iterations":4,"prune":false}"#);
         assert_eq!(
             keys_of(&stepped),
-            ["candidates", "iterations", "noise_z", "stepped", "stopped"]
+            [
+                "candidates",
+                "iterations",
+                "noise_z",
+                "progress",
+                "stepped",
+                "stopped"
+            ]
         );
         let candidate = &stepped["candidates"][0];
         assert_eq!(
