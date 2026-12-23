@@ -974,7 +974,8 @@ Each candidate:
     that value, so its statistics' variance is 0, and it plays no ply: its
     plies have n 0. False otherwise, and always for a play challenged off.
   deals: when exact, how many racks the opponent can hold, each rolled out
-    once (each by the rollout's moves, not solved); 0 when not exact.
+    once (each rollout played as the sim plays them: by the rollout's moves,
+    and with endgame_search, its endgame searched); 0 when not exact.
   lost, tied: when exact, of those racks, how many the player to move ends the
     game behind on, and level on; the rest it wins. Each rack counts once,
     whatever its chance. 0 when not exact.
