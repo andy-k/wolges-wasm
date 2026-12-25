@@ -11878,10 +11878,10 @@ mod tests {
         do_sim_free(sim).unwrap();
     }
 
-    // a sim takes what quackle's does: a phony, which stands as one no one
-    // challenged would; a play with a challenge's bonus; a play challenged off
-    // the board. That last scores nothing. It rolls out as a pass does but for
-    // its turn. Each is a candidate of its own.
+    // a sim takes a phony, which stands as one no one challenged would; a play
+    // with a challenge's bonus; a play challenged off the board. That last
+    // scores nothing. It rolls out as a pass does but for its turn. Each is a
+    // candidate of its own.
     #[test]
     fn a_sim_takes_a_phony_a_bonus_and_a_play_challenged_off() {
         let sim = cat_sim("tiny-sim-phony");
