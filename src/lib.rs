@@ -8570,7 +8570,7 @@ fn do_endgame_new(
     // an endgame warmed by one before it (warm_from), of the same rules and
     // lexicon: the new one takes that one's table, which then leaves that one,
     // whose later steps start cold, and is given over to a graph pruned anew
-    // from the lexicon's own, never that one's: a phoney left on the board
+    // from the lexicon's own, never that one's: a phony left on the board
     // since lets a valid move make a word that one's prune dropped. The
     // bag may hold tiles in either, as a search with tiles in the bag keeps
     // what its endgames learn in the same table. Taken last, so a request
@@ -9289,7 +9289,7 @@ fn forget_late_kwg(lexicon: &str) -> Result<(), String> {
 // the lexicon's graph pruned for the board: the one held when it was pruned
 // for these rules and this very board, else pruned anew from the lexicon's own
 // and held in its place (as wolges's sims keep theirs). A board with tiles
-// added is pruned anew too: the tiles may be a phoney left standing, beside
+// added is pruned anew too: the tiles may be a phony left standing, beside
 // which a valid move makes a word the graph held dropped
 fn late_kwg(
     lexicon: &str,
@@ -11638,7 +11638,7 @@ mod tests {
 
     // a sim's late graph is held for the very board it was pruned for, and a
     // board with tiles added since is pruned for anew from the lexicon's own:
-    // the tiles added may be a phoney left standing, beside which a valid move
+    // the tiles added may be a phony left standing, beside which a valid move
     // makes a word the graph held dropped
     #[test]
     fn a_sim_on_a_board_with_tiles_added_prunes_its_graph_anew() {
@@ -11680,7 +11680,7 @@ mod tests {
         let anew =
             |board_tiles: &[u8]| fields(&pruned_kwg(&game_config, board_tiles, &kwg).unwrap());
         // CAT across row 7 from column 5 and a Q under its A, the other C and
-        // both blanks far off; then an O under its C, a phoney (OQ no word),
+        // both blanks far off; then an O under its C, a phony (OQ no word),
         // beside which D makes COD down, a word the board before could not
         // take
         let cols = game_config.board_layout().dim().cols as usize;
@@ -14957,16 +14957,16 @@ mod tests {
         do_endgame_free(handle).unwrap();
     }
 
-    // an endgame warmed by one on a board without a phoney played since
+    // an endgame warmed by one on a board without a phony played since
     // answers as a cold one does: CAT, a Q under its A, and an O put under its
     // C (OQ no word) leave COD to play down from C, a word no valid move could
     // make on the board before the O
     #[test]
-    fn a_warm_endgame_after_a_phoney_answers_as_a_cold_one() {
+    fn a_warm_endgame_after_a_phony_answers_as_a_cold_one() {
         const D: u8 = 4;
         const O: u8 = 15;
         const Q: u8 = 17;
-        let lexicon = "tiny-end-warm-phoney";
+        let lexicon = "tiny-end-warm-phony";
         do_this_on_startup().unwrap();
         let mut words = [&[C, A, T][..], &[C, O, D]]
             .iter()
