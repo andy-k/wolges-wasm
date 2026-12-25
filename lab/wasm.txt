@@ -1290,7 +1290,7 @@ one whose root_moves or root_ids do not fit, under a cap or not.
 Given root_moves or root_ids, endgame_step chooses its play among those plays
 alone, and searches the replies and the moves after them as without it. With an
 empty bag, first_moves_ms values each of them; with tiles in the bag, the
-answer's candidates are those plays. The list holds 1 to 65534 plays, each as
+answer's candidates are those plays. The list holds at least 1 play, each as
 analyze or an endgame answer gives it, a placement with its score; a pass is
 among them when {"action":"exchange","tiles":[]} is. Each play is checked as
 the endgame is made: it must be a play of the rack on the board that makes only

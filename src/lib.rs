@@ -2595,6 +2595,8 @@ fn do_sim_new(req_str: &str) -> Result<u32, String> {
             klv: &klv.klv,
             threads: 1,
             policy,
+            win_pct_table: None,
+            keeps_moves: false,
         },
         sim::SimParams {
             board_tiles,
@@ -10173,7 +10175,7 @@ mod tests {
         let rack = [S, E, A, T];
         let others = [A, T, E];
         for (root, error) in [
-            ("[]", "root_moves: expected 1 to 65534 plays"),
+            ("[]", "root_moves: expected at least 1 play"),
             (
                 r#"[{"action":"exchange","tiles":[19]}]"#,
                 "root_moves[0]: exchange is unavailable",
