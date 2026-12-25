@@ -1279,44 +1279,27 @@ fn do_hooks(req_str: &str) -> Result<String, String> {
     kibitzer
         .prepare(&game_config, &[], &req.board_tiles)
         .map_err(wolges_err)?;
-    let dim = game_config.board_layout().dim();
-    // the cross sets wolges's move generator reads: for each square, the
-    // letters that make the run of tiles down through it a word and those that
-    // make the run across one, each 0 when no tile is beside it that way
-    let mut hooks = vec![(0u64, 0u64); kibitzer.board_tiles.len()];
-    game_config.lend()?.gen_hooks(
+    let mut hooks = Vec::new();
+    let mut generator = game_config.lend()?;
+    hooks::hooks_into(
+        &mut *generator,
         &movegen::BoardSnapshot::new(
             &kibitzer.board_tiles,
             &game_config,
             &movegen::Vocab::bare(&kwg.kwg),
             &game_config.no_leaves,
         ),
-        |idx, down, across| hooks[idx] = (down, across),
+        &mut hooks,
     );
     let alphabet_len = game_config.alphabet().len();
-    let letters = |bits: u64| {
-        (bits != 0).then(|| {
-            (1..alphabet_len)
-                .filter(|&tile| bits >> tile & 1 != 0)
-                .collect::<Vec<_>>()
+    let squares = (hooks.iter())
+        .map(|hook| HookSquare {
+            row: hook.row,
+            col: hook.col,
+            across: hooks::letters(hook.across, alphabet_len).map(Iterator::collect),
+            down: hooks::letters(hook.down, alphabet_len).map(Iterator::collect),
         })
-    };
-    let mut squares = Vec::new();
-    for r in 0..dim.rows {
-        for c in 0..dim.cols {
-            let idx = r as usize * dim.cols as usize + c as usize;
-            let (down, across) = hooks[idx];
-            if kibitzer.board_tiles[idx] != 0 || down | across == 0 {
-                continue;
-            }
-            squares.push(HookSquare {
-                row: r,
-                col: c,
-                across: letters(across),
-                down: letters(down),
-            });
-        }
-    }
+        .collect::<Vec<_>>();
     serde_json::to_string(&HooksAnswer { squares }).map_err(err_to_str)
 }
 
