@@ -3540,9 +3540,9 @@ fn do_sim_change_ids(
     for &id in ids {
         shortlist.play(id)?;
     }
-    // each candidate's stream, whether it has an id, and where it stands, by
-    // its id, and the first added by play (no id, not challenged off) by its
-    // play's hash, made once a call
+    // each candidate's stream and where it stands, by its id, and the first
+    // added by play (no id, not challenged off) by its play's hash, made once a
+    // call
     let read = sim.sim.candidates_in(&mut sim.order);
     let places = read.size_hint().0 + ids.len();
     let hasher = fash::MyHasherDefault::default();
