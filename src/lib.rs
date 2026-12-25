@@ -1913,11 +1913,14 @@ struct InferLeaveRequest {
 }
 
 // an inference's weight of a leave: its weight, or null with the reason the
-// inference holds none ("cannot be made", "wrong size", or "weight 0")
+// inference holds none ("cannot be made", "wrong size", or "weight 0"); and
+// the chance the leave kept holds the tiles, alone or with others (the
+// weights of every leave that holds them, summed), of any number of tiles
 #[derive(serde::Serialize)]
 struct InferLeave {
     weight: Option<f64>,
     reason: Option<&'static str>,
+    within: f64,
 }
 
 #[wasm_bindgen]
@@ -1935,18 +1938,24 @@ fn do_infer_leave(handle: u32, req_str: &str) -> Result<String, String> {
             .0
             .clone(),
     };
-    let found = inferred::Inferred {
+    let made = inferred::Inferred {
         leaves: inference.leaves,
         racks: inference.racks,
-    }
-    .find_leave(&req.tiles, &unseen, (&mut Vec::new(), &mut Vec::new()));
+    };
+    let found = made.find_leave(&req.tiles, &unseen, (&mut Vec::new(), &mut Vec::new()));
+    let within = made.within(&req.tiles, &mut Vec::new());
     let (weight, reason) = match found {
         inferred::LeaveFound::Weight(weight) => (Some(weight), None),
         inferred::LeaveFound::CannotBeMade => (None, Some("cannot be made")),
         inferred::LeaveFound::WrongSize => (None, Some("wrong size")),
         inferred::LeaveFound::ZeroWeight => (None, Some("weight 0")),
     };
-    serde_json::to_string(&InferLeave { weight, reason }).map_err(err_to_str)
+    serde_json::to_string(&InferLeave {
+        weight,
+        reason,
+        within,
+    })
+    .map_err(err_to_str)
 }
 
 // prune_pays: rules, a board as endgame_new takes one, and how many searches
