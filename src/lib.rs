@@ -1370,49 +1370,6 @@ struct InferTile {
     prior: f64,
 }
 
-// each tile's InferTile: unseen, the tiles unseen after the play (a count each
-// tile); rack, the tiles the opponent's rack holds; leaves, the inference's
-// leaves, their weights summing to 1 (none: held is prior)
-fn infer_tiles<'a>(
-    unseen: &[u8],
-    rack: usize,
-    leaves: impl Iterator<Item = (&'a [u8], f64)>,
-) -> Vec<InferTile> {
-    let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
-    // the chance a rack of more tiles dealt from left (n tiles) holds tile
-    let dealt = |left: &[u8], n: usize, more: usize, tile: usize| {
-        let others = n - left[tile] as usize;
-        1.0 - inferred::choose(others, more) / inferred::choose(n, more)
-    };
-    let prior = (0..unseen.len())
-        .map(|tile| dealt(unseen, total, rack.min(total), tile))
-        .collect::<Vec<_>>();
-    let mut held = vec![0.0; unseen.len()];
-    let mut left = vec![0u8; unseen.len()];
-    let mut any = false;
-    for (leave, weight) in leaves {
-        any = true;
-        left.copy_from_slice(unseen);
-        for &tile in leave {
-            left[tile as usize] = left[tile as usize].saturating_sub(1);
-        }
-        let n = total - leave.len().min(total);
-        let more = rack.saturating_sub(leave.len()).min(n);
-        for (tile, held) in held.iter_mut().enumerate() {
-            *held += weight
-                * if leave.contains(&(tile as u8)) {
-                    1.0
-                } else {
-                    dealt(&left, n, more, tile)
-                };
-        }
-    }
-    let held = if any { held } else { prior.clone() };
-    (held.into_iter().zip(prior))
-        .map(|(held, prior)| InferTile { held, prior })
-        .collect()
-}
-
 // an inference's leaves and, after an exchange, the racks its mover may hold
 // now (the draw came before the tiles thrown back went in), each shared with
 // the sims given them
@@ -1424,29 +1381,6 @@ struct Inferred {
     // opponent's rack holds, as infer read them; none for an inference
     // imported without racks
     read_for: Option<(Vec<u8>, usize)>,
-}
-
-// infer_tiles after an exchange: held, the chance the racks its mover may hold
-// now (each whole, nothing dealt from the tiles unseen) hold one or more;
-// prior as infer_tiles's
-fn exchange_tiles(unseen: &[u8], rack: usize, racks: &infer::ExchangeRacks) -> Vec<InferTile> {
-    let mut tiles = infer_tiles(unseen, rack, std::iter::empty());
-    let mut held = vec![0.0; unseen.len()];
-    let mut total = 0.0;
-    racks.each_rack(|_, counts, weight| {
-        total += weight;
-        for (held, &count) in held.iter_mut().zip(counts) {
-            if count > 0 {
-                *held += weight;
-            }
-        }
-    });
-    if total > 0.0 {
-        for (tile, held) in tiles.iter_mut().zip(held) {
-            tile.held = held / total;
-        }
-    }
-    tiles
 }
 
 // the inferences made, by handle; a handle is never used twice
@@ -1461,33 +1395,6 @@ static INFERENCES: std::sync::LazyLock<std::sync::Mutex<Inferences>> =
 
 fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
-}
-
-// the n likeliest of these leaves (every one, if no more), as InferAnswer
-// lists them: found by a selection, so that a few of millions are not a whole
-// sort
-fn likeliest(leaves: &infer::PackedLeaves, n: usize) -> Vec<WeightedLeave> {
-    let n = n.min(leaves.len());
-    if n == 0 {
-        return Vec::new();
-    }
-    let order = |a: &u32, b: &u32| {
-        let (a, b) = (*a as usize, *b as usize);
-        (leaves.weight(b).total_cmp(&leaves.weight(a)))
-            .then_with(|| leaves.leave(a).cmp(leaves.leave(b)))
-    };
-    let mut at = (0..leaves.len() as u32).collect::<Vec<_>>();
-    if n < at.len() {
-        at.select_nth_unstable_by(n - 1, order);
-        at.truncate(n);
-    }
-    at.sort_unstable_by(order);
-    (at.into_iter())
-        .map(|i| WeightedLeave {
-            tiles: leaves.leave(i as usize).to_vec(),
-            weight: leaves.weight(i as usize),
-        })
-        .collect()
 }
 
 // the inference tables made for a rules and a leave table (the multiset
@@ -1650,8 +1557,19 @@ fn do_infer(req_str: &str) -> Result<String, String> {
         leaves = held;
     }
     leaves.normalize();
-    let listed = likeliest(&leaves, req.list);
-    let count = leaves.len();
+    let made = inferred::Inferred {
+        leaves: std::sync::Arc::new(leaves),
+        racks,
+    };
+    let mut places = Vec::new();
+    made.likeliest(req.list, &mut places);
+    let listed = (places.iter())
+        .map(|&i| WeightedLeave {
+            tiles: made.leaves.leave(i as usize).to_vec(),
+            weight: made.leaves.weight(i as usize),
+        })
+        .collect::<Vec<_>>();
+    let count = made.leaves.len();
     // the tiles unseen after the play: those it placed are on the board, but
     // for a play challenged off
     let mut unseen = kibitzer.available_tally.clone();
@@ -1665,22 +1583,19 @@ fn do_infer(req_str: &str) -> Result<String, String> {
     }
     let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
     let rack = (game_config.rack_size() as usize).min(num_unseen);
-    let tiles = match &racks {
-        Some(racks) => exchange_tiles(&unseen, rack, racks),
-        None => infer_tiles(
-            &unseen,
-            rack,
-            (0..count).map(|i| (leaves.leave(i), leaves.weight(i))),
-        ),
-    };
+    let mut chances = Vec::new();
+    made.tile_chances(&unseen, rack, (&mut chances, &mut Vec::new()));
+    let tiles = (chances.into_iter())
+        .map(|(held, prior)| InferTile { held, prior })
+        .collect::<Vec<_>>();
     let mut inferences = INFERENCES.lock().map_err(err_to_str)?;
     let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
     inferences.made = handle;
     inferences.live.insert(
         handle,
         Inferred {
-            leaves: std::sync::Arc::new(leaves),
-            racks,
+            leaves: made.leaves,
+            racks: made.racks,
             read_for: Some((unseen, rack)),
         },
     );
@@ -8940,19 +8855,24 @@ mod tests {
         let mut unseen = kibitzer.available_tally.clone();
         unseen[S as usize] -= 1;
         let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
-        let tiles = infer_tiles(
-            &unseen,
-            7.min(total),
-            listed.iter().map(|leave| (&leave.tiles[..], leave.weight)),
-        );
+        let mut packed = infer::PackedLeaves::new();
+        for leave in &listed {
+            packed.push(&leave.tiles, leave.weight).unwrap();
+        }
+        let made = inferred::Inferred {
+            leaves: std::sync::Arc::new(packed),
+            racks: None,
+        };
+        let mut tiles = Vec::new();
+        made.tile_chances(&unseen, 7.min(total), (&mut tiles, &mut Vec::new()));
         for answer in [&answer, &three, &none] {
             let found = report(answer)["tiles"].as_array().unwrap().clone();
             assert_eq!(found.len(), unseen.len());
             for (tile, (found, want)) in found.iter().zip(&tiles).enumerate() {
                 let held = found["held"].as_f64().unwrap();
                 let prior = found["prior"].as_f64().unwrap();
-                assert!((held - want.held).abs() < 1e-9, "{tile}: {found}");
-                assert_eq!(prior, want.prior, "{tile}");
+                assert!((held - want.0).abs() < 1e-9, "{tile}: {found}");
+                assert_eq!(prior, want.1, "{tile}");
                 let left = total - unseen[tile] as usize;
                 let deal = 1.0
                     - inferred::choose(left, 7.min(total)) / inferred::choose(total, 7.min(total));
