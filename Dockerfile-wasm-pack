@@ -6,7 +6,7 @@ env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/ca
 run ["apt-get", "update"]
 run ["apt-get", "upgrade", "-y"]
 run ["apt-get", "install", "-y", "--no-install-recommends", "ca-certificates", "curl", "gcc", "libc6-dev", "git"]
-run curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.100.1 --target wasm32-unknown-unknown
+run curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.101.0 --target wasm32-unknown-unknown
 
 run ["cargo", "install", "wasm-pack", "--locked"]
 
