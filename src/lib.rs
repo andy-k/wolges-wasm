@@ -1999,6 +1999,7 @@ fn rollout_policy(req: &SimNewRequest) -> Result<simmer::RolloutPolicy, String> 
         endgame_search,
         emptying_search,
         exact_emptying: req.exact_emptying,
+        exact_split: 0,
     })
 }
 
