@@ -1887,17 +1887,10 @@ fn do_prune_pays(req_str: &str) -> Result<bool, String> {
     kibitzer
         .prepare(&game_config, &[], &req.board_tiles)
         .map_err(wolges_err)?;
-    let off_board = (kibitzer.available_tally.iter())
-        .map(|&count| count as usize)
-        .sum::<usize>();
-    let racks = game_config.num_players() as usize * game_config.rack_size() as usize;
-    let blanks_on_board = (kibitzer.board_tiles.iter())
-        .filter(|&&tile| tile & 0x80 != 0)
-        .count();
-    Ok(move_picker::late_graph_pays(
-        off_board.saturating_sub(racks),
-        blanks_on_board < game_config.alphabet().freq(0) as usize,
-        u64::MAX,
+    Ok(prune::pays(
+        &game_config,
+        &kibitzer.board_tiles,
+        usize::from(game_config.rack_size()),
         req.uses as usize,
     ))
 }
