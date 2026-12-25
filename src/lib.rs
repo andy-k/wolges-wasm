@@ -1948,6 +1948,7 @@ struct SimNewRequest {
     #[serde(deserialize_with = "nullable")]
     emptying_search: Option<SimEmptyingSearch>,
     exact_emptying: bool,           // emptying plays valued over every deal
+    exact_split: usize,             // every play so, at most as many in the bag
     opponent_unknown: Vec<Vec<u8>>, // words it never forms
     compare_random: bool,           // also rolled with a random rack
     stratified: bool,               // blanks dealt by stratum
@@ -1999,7 +2000,7 @@ fn rollout_policy(req: &SimNewRequest) -> Result<simmer::RolloutPolicy, String> 
         endgame_search,
         emptying_search,
         exact_emptying: req.exact_emptying,
-        exact_split: 0,
+        exact_split: req.exact_split,
     })
 }
 
@@ -2432,7 +2433,7 @@ struct SimCandidateReport<'a> {
     plies: SimPliesJson<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     against: Option<SimAgainst>,
-    exact: bool, // valued over every deal (exact_emptying)
+    exact: bool, // valued over every deal (exact_emptying, exact_split)
     deals: u64,
     lost: u64,
     tied: u64,
@@ -2471,7 +2472,8 @@ struct SimReport<'a> {
 }
 
 // how far a step got where it finished no iteration: the candidates whose
-// every deal is valued of those that may empty the bag (exact_emptying), the
+// every deal is valued of those to be valued so (exact_emptying,
+// exact_split), the
 // deals valued of the candidate in the middle of them, and the rollouts done of
 // those the running candidates take in the iteration the step stopped in
 #[derive(serde::Serialize)]
@@ -6737,6 +6739,7 @@ mod tests {
                 "opponents_pass": false, "seed": null, "part": 0, "parts": 1,
                 "max_memory_mb": null, "pruned": false, "positional": null,
                 "endgame_search": null, "emptying_search": null, "exact_emptying": false,
+                "exact_split": 0,
                 "opponent_unknown": [], "compare_random": false, "stratified": true,
                 "rack_whole": true,
             }),

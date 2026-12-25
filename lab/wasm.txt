@@ -837,6 +837,15 @@ of sim_new:
     being dealt (by what the opponent holds, above), and that value is the
     candidate's on every iteration, in place of the rack each iteration deals.
     False, as before this field, rolls it out on the iteration's deal.
+  exact_split: a whole number, required. In a game of two with at least one
+    and at most this many tiles in the bag, every candidate (a pass, an
+    exchange, and a play challenged off too) is rolled out once for each deal:
+    a rack the opponent can hold, the tiles the candidate draws, and the order
+    of the bag after it, each weighed by its chance; that value is the
+    candidate's on every iteration, as with exact_emptying. A candidate after
+    which the rules allow an exchange with 2 tiles or more in the bag is
+    rolled out on the iteration's deal instead. 0, as before this field, rolls
+    each out on the iteration's deal.
   opponent_unknown: array of words, required; [] for none, as before this
     field. Words the opponent is taken not to know, each an array of tiles
     from 1 up, letters only (a letter a blank makes is its letter's tile): no
@@ -935,12 +944,13 @@ The answer:
     "none running", no candidate is running; and else "time", the time was up.
   progress: how far the step got, so that a step that finished no iteration
     still shows it: exact_candidates_done of exact_candidates_total, the
-    running candidates that may empty the bag whose every deal is valued
-    (exact_emptying; 0 of 0 without it); exact_deals_done of exact_deals_total,
-    the deals valued of the candidate whose valuation the step stopped in (0 of
-    0 when none stopped); rollouts_done of rollouts_total, the rollouts done
-    of those the running candidates take in the iteration the step stopped
-    in (0 of the running candidates when no iteration is left midway).
+    running candidates to be valued over every deal that are valued
+    (exact_emptying, exact_split; 0 of 0 without them); exact_deals_done of
+    exact_deals_total, the deals valued of the candidate whose valuation the
+    step stopped in (0 of 0 when none stopped); rollouts_done of
+    rollouts_total, the rollouts done of those the running candidates take in
+    the iteration the step stopped in (0 of the running candidates when no
+    iteration is left midway).
   noise_z: null without compare_random, and where prune_z is null. With both,
     prune_z split over the candidates both arms rolled out, as sim_compare
     splits it over the candidates it compares.
@@ -985,14 +995,15 @@ Each candidate:
     less that one on the iterations both ran, in win, equity, and objective,
     each a statistic with its own n.
   exact: true when the candidate's value is exact: valued over every rack the
-    opponent can hold (sim_new's exact_emptying). Each iteration then counts
-    that value, so its statistics' variance is 0, and it plays no ply: its
-    plies have n 0. False otherwise, and always for a play challenged off.
-  deals: when exact, how many racks the opponent can hold, each rolled out
-    once (each rollout played as the sim plays them: by the rollout's moves,
-    and with endgame_search, its endgame searched); 0 when not exact.
-  lost, tied: when exact, of those racks, how many the player to move ends the
-    game behind on, and level on; the rest it wins. Each rack counts once,
+    opponent can hold (sim_new's exact_emptying) or every deal (exact_split).
+    Each iteration then counts that value, so its statistics' variance is 0,
+    and it plays no ply: its plies have n 0. False otherwise.
+  deals: when exact, how many racks the opponent can hold (exact_emptying) or
+    deals there are (exact_split), each rolled out once (each rollout played
+    as the sim plays them: by the rollout's moves, and with endgame_search,
+    its endgame searched); 0 when not exact.
+  lost, tied: when exact, of those deals, how many the player to move ends the
+    game behind on, and level on; the rest it wins. Each deal counts once,
     whatever its chance. 0 when not exact.
   change: null without compare_random. With it, the candidate with the
     opponent's rack as the sim holds it less with that rack random, on the
