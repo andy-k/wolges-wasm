@@ -11665,10 +11665,10 @@ mod tests {
         CACHED_KWG
             .write()
             .unwrap()
-            .insert("tiny-sim-kept".into(), CachedKwg::new(graph).into());
+            .insert("tiny-sim-added".into(), CachedKwg::new(graph).into());
         let Tables {
             game_config, kwg, ..
-        } = tables("tiny-sim-kept", "noleave", "CrosswordGame").unwrap();
+        } = tables("tiny-sim-added", "noleave", "CrosswordGame").unwrap();
         let fields = |graph: &Kwg| {
             (graph.0.iter())
                 .map(|node| {
@@ -11701,7 +11701,7 @@ mod tests {
         assert!(anew(&fewer) != anew(&more));
         let late = |board_tiles: &[u8]| {
             late_kwg(
-                "tiny-sim-kept",
+                "tiny-sim-added",
                 "CrosswordGame",
                 &game_config,
                 board_tiles,
@@ -11709,14 +11709,14 @@ mod tests {
             )
             .unwrap()
         };
-        forget_late_kwg("tiny-sim-kept").unwrap();
+        forget_late_kwg("tiny-sim-added").unwrap();
         let first = late(&fewer);
         let again = late(&fewer);
         assert!(std::sync::Arc::ptr_eq(&first, &again));
         drop((first, again));
         let added = late(&more);
         assert!(fields(&added.kwg) == anew(&more));
-        forget_late_kwg("tiny-sim-kept").unwrap();
+        forget_late_kwg("tiny-sim-added").unwrap();
     }
 
     // the tiles known to be on the opponent's rack are on it every iteration
